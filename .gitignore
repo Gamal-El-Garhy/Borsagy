@@ -1,0 +1,14 @@
+# Local Python environment
+.venv/
+
+# Bytecode caches
+__pycache__/
+
+# Secrets and local environment
+.env
+
+# Runtime logs
+*.log
+
+# Proprietary strategy weights (architecture stays public-ready)
+config/private_alpha/
