@@ -93,6 +93,52 @@ Hard veto is reserved for a trading halt, a failed data sanity check, or near-ze
 
 `YFinanceAdapter` owns 100× piastre-to-EGP normalization during ingestion. `DataSanityStage` strictly verifies final EGP bounds and candle integrity after normalization; it does not re-scale prices.
 
+## Canonical Naming & Signature Contract
+
+Future milestones MUST read `src/domain/ports.py` and this section before generating code.
+
+- Use these exact parameter names and types:
+  - `ticker: str`
+  - `timeframe: str`
+  - `start: datetime`
+  - `end: datetime`
+  - `topics: Sequence[str]`
+  - `as_of: datetime`
+  - `context: Any` only in the existing `ISignalStrategy` and `IPipelineStage` placeholders until their domain context types are specified.
+- `IMarketDataProvider.get_candles(ticker, timeframe, start, end) -> Sequence[Candle]` is the canonical market-data signature.
+- `INewsProvider.fetch(topics, as_of) -> Sequence[Any]` is the canonical news signature.
+- `ISignalStrategy.evaluate(context) -> TechnicalSignal` and `IPipelineStage.process(context) -> Any` are the canonical strategy/pipeline signatures.
+- `IEventSubscriber.handle(event) -> None` is the canonical observer signature.
+- `ILLMProvider.generate(prompt: str, **kwargs: Any) -> str` is the canonical future LLM signature.
+- `Candle` fields and types are exactly `ticker: str`, `timestamp: datetime`, `timeframe: str`, `open: float`, `high: float`, `low: float`, `close: float`, and `volume: float`.
+- `StockMeta` fields are exactly `ticker: str`, `sector: str`, `shariah_status: ShariahStatus`, and optional `reference_bounds: Optional[tuple[float, float]]`.
+- `TechnicalSignal` fields are exactly `ticker: str`, `direction: SignalDirection`, `confidence: float`, and `rationale: str`.
+- `GeopoliticalAlert` fields are exactly `ticker: str`, `high_risk: bool`, and `rationale: str`.
+- `FinalDecision` fields are exactly `ticker: str`, `direction: SignalDirection`, `confidence: float`, `position_size_multiplier: float`, `shariah_status: ShariahStatus`, `settlement_type: SettlementType`, `warning_banners: list[str]`, `veto_reason: Optional[str]`, `warning: bool`, and `settlement_tag: Optional[str]`.
+- Exact enum names:
+  - `ShariahStatus`: `EGX33_VERIFIED`, `NON_EGX33_UNVERIFIED`
+  - `SettlementType`: `T0`, `T2`
+  - `SignalDirection`: `BUY`, `SELL`, `HOLD`
+- Domain modules under `src/domain/` use only pure Python stdlib types and dataclasses/enums; no third-party library imports.
+- Adapters may import vendor and analytics libraries, but must return the canonical domain types and preserve these parameter names and method contracts.
+- Do not rename existing canonical classes, enum members, fields, or method parameters in future milestones.
+- `TradingViewAdapter` implements `IMarketDataProvider` and strips the `.CA` suffix before querying `TA_Handler(symbol=..., screener="egypt", exchange="EGX", interval=...)`. Its unavailable/error path returns `[]` and never raises from missing indicator data.
+- `CompositeMarketDataProvider` implements `IMarketDataProvider`, tries its primary provider first, logs a warning, and calls its fallback provider when the primary raises or returns `[]`.
+- `CompositeMarketDataProvider(primary_provider, fallback_provider)` preserves the canonical `get_candles(ticker, timeframe, start, end)` signature for both providers.
+- Every adapter returns timezone-aware `Candle.timestamp` values normalized to `Africa/Cairo`.
+- `YFinanceAdapter` and `TradingViewAdapter` use per-ticker EGP reference bounds from `StockMeta.reference_bounds`; normalization of 100x piastre values is private to the ingestion adapters.
+- Unsupported timeframe values raise `ValueError`; invalid, NaN, or infinite rows are skipped with warning logs. `TradingViewAdapter` also logs unavailable timestamps and out-of-range candles.
+
+## Mandatory Quality Gates
+
+Every future milestone MUST pass all of these checks before completion:
+
+- `.venv/bin/ruff check src tests`
+- `.venv/bin/mypy src`
+- `.venv/bin/pytest -v`
+
+Runtime dependencies remain in `requirements.txt`. Development-only tools such as `ruff` and `mypy` belong in `requirements-dev.txt`. Future milestone completion is not valid unless the three gates pass cleanly.
+
 ## Documentation duty
 
 After every completed task, update the Development History table at the bottom of this file. Add one row: the next entry number, the date, and a short record of what was completed. Do not rewrite earlier rows except to fix a factual error.
@@ -105,3 +151,9 @@ After every completed task, update the Development History table at the bottom o
 | 2 | 2026-12-04 | Added `BIOC.CA` as the 8th starter ticker and made the Shariah badge informational and non-blocking in `docs/01_requirements.md` and `docs/02_ambiguities.md`. Added `docs/03_diagrams.md` (hexagonal architecture, signal lifecycle, risk and compliance chain) and `docs/04_architecture.md` (source layout, four ports, dependency rule, public versus private weights). Updated these coding rules. No application code. |
 | 3 | 2026-12-04 | Locked Shariah badges to `EGX33_VERIFIED` and `NON_EGX33_UNVERIFIED`, and locked geopolitics HIGH RISK to a pass-through with a confidence penalty, a reduced position-size suggestion, and a red warning banner. Hard veto is limited to a halt, a failed data sanity check, or near-zero liquidity. Revised `docs/03_diagrams.md` (added the ports class diagram) and `docs/04_architecture.md` (SOLID plus the four patterns). Updated these coding rules. No application code. |
 | 4 | 2026-12-04 | Completed the architecture review fixes and locked the implementation baseline: moved `EventBus` into the core, made `YFinanceAdapter` and `MacroNewsAdapter` concrete input adapters, and replaced the halt/liquidity stage with `MarketRulesStage`. Locked Python 3.12, FastAPI, pandas/pandas-ta, SQLite behind a Repository port, Streamlit, python-telegram-bot, pytest, Docker Compose deployment, and API/CORS/rate-limit targets. Clarified that ingestion normalization belongs to `YFinanceAdapter` while `DataSanityStage` verifies final EGP bounds. No application code. |
+| 5 | 2026-12-04 | Implemented Milestone 1 on Fedora with Python 3.12: created `.venv`, `.env.example`, `requirements.txt`, pure domain models and ports, in-process `EventBus`, the eight-ticker watchlist, and `YFinanceAdapter` 1d/1h candle mapping with 100x piastre-to-EGP normalization. Added mocked unit tests for domain models, Observer delivery, watchlist badges, and normal/piastre yfinance responses. Confirmed `tests/test_milestone1.py`: 4 passed. |
+| 6 | 2026-12-04 | Fixed newer yfinance MultiIndex column handling in `YFinanceAdapter`, adding an explicit mocked MultiIndex regression test, and added the Canonical Naming & Signature Contract to these coding rules. Confirmed the full pytest suite: 5 passed. Live `1d` checks for `TMGH.CA` and `BIOC.CA` returned clean normalized EGP candle data. |
+| 7 | 2026-12-04 | Added `tradingview-ta` fallback data support: implemented `TradingViewAdapter` for EGX snapshots and `CompositeMarketDataProvider` for primary/fallback provider selection. Added mocked pytest coverage for fallback on both empty and raised primary-provider responses. Confirmed 7 unit tests pass and live composite checks returned latest EGP closes for all 8 starter tickers, including TradingView fallback data for `CRST.CA`. |
+| 8 | 2026-12-04 | Completed the Milestone 1 code audit fixes: added per-ticker EGP reference bounds, removed duplicate public yfinance normalization, hardened exact-ticker MultiIndex flattening and NaN/inf skipping, standardized Africa/Cairo timestamps, and added TradingView timeout, range, timeframe, normalization, and exception logging behavior. Expanded fallback and adapter unit coverage. Confirmed 15 pytest tests pass. |
+| 9 | 2026-12-04 | Added automated code-quality tooling: configured Ruff and Mypy in `pyproject.toml`, added `requirements-dev.txt` for `ruff` and `mypy`, and made `ruff check`, `mypy`, and `pytest` mandatory future milestone gates. |
+| 10 | 2026-12-04 | Fixed `TradingViewAdapter` naive `analysis.time` localization to treat naive datetimes as Africa/Cairo rather than UTC, preventing +2-hour future shifts. Added a naive-time/end-range regression test and confirmed Ruff, Mypy, and 16 pytest tests pass. Live CompositeMarketDataProvider checks returned valid EGP closes for all 8 starter tickers, including TradingView fallback for `CRST.CA` and Yahoo data for `BIOC.CA`. |

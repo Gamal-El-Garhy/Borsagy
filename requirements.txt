@@ -1,0 +1,11 @@
+beautifulsoup4
+fastapi
+pandas
+pandas-ta
+pytest
+python-dotenv
+requests
+streamlit
+tradingview-ta
+uvicorn
+yfinance
