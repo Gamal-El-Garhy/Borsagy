@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from math import isfinite
 from statistics import median
 from typing import cast
 from zoneinfo import ZoneInfo
@@ -113,18 +114,16 @@ class YFinanceAdapter(IMarketDataProvider):
 
         closes = [float(value) for value in result["Close"].tolist()]
         scale = self._detect_scale(ticker, closes)
-        if scale == 1.0:
-            return result
-
-        for column in ("Open", "High", "Low", "Close"):
-            if column in result.columns:
-                result[column] = result[column].astype(float) * scale
+        if scale != 1.0:
+            for column in ("Open", "High", "Low", "Close"):
+                if column in result.columns:
+                    result[column] = result[column].astype(float) * scale
+        self._normalize_individual_spikes(ticker, result)
         return result
 
     def _detect_scale(self, ticker: str, closes: Sequence[float]) -> float:
         finite_closes = [
-            value for value in closes
-            if value is not None and float(value) == float(value) and float(value) != float("inf")
+            float(value) for value in closes if isfinite(float(value))
         ]
         if not finite_closes:
             raise ValueError(f"yfinance response for {ticker} has no usable Close values")
@@ -135,7 +134,7 @@ class YFinanceAdapter(IMarketDataProvider):
         else:
             lower, upper = 0.1, 10000.0
 
-        typical = float(median([float(value) for value in finite_closes]))
+        typical = float(median(finite_closes[-5:]))
 
         if lower <= typical <= upper:
             return 1.0
@@ -150,6 +149,52 @@ class YFinanceAdapter(IMarketDataProvider):
             f"{ticker} Close median {typical:.6g} is outside EGP reference bounds "
             f"{lower:.6g}-{upper:.6g}, even after 100x correction"
         )
+
+    def _normalize_individual_spikes(self, ticker: str, frame: pd.DataFrame) -> None:
+        reference = self.reference_bounds.get(ticker)
+        if reference is None or "Close" not in frame.columns:
+            return
+
+        lower, upper = reference
+        close_values = [
+            float(value)
+            for value in frame["Close"].tolist()
+            if isfinite(float(value))
+        ]
+        if not close_values:
+            return
+        recent_median = float(median(close_values[-5:]))
+        if recent_median <= 0:
+            return
+
+        for index, row in frame.iterrows():
+            close = float(row["Close"])
+            if not isfinite(close) or close <= 0:
+                continue
+
+            correction = 1.0
+            if (
+                50.0 <= close / recent_median <= 200.0
+                and lower <= close / 100.0 <= upper
+                and abs(close / 100.0 - recent_median) <= recent_median * 0.5
+            ):
+                correction = 0.01
+            elif (
+                0.005 <= close / recent_median <= 0.02
+                and lower <= close * 100.0 <= upper
+                and abs(close * 100.0 - recent_median) <= recent_median * 0.5
+            ):
+                correction = 100.0
+
+            if correction != 1.0:
+                for column in ("Open", "High", "Low", "Close"):
+                    if column in frame.columns:
+                        frame.at[index, column] = float(row[column]) * correction
+                logging.warning(
+                    "Corrected an individual 100x scale anomaly for %s at %s",
+                    ticker,
+                    index,
+                )
 
     @staticmethod
     def _to_datetime(index: object) -> datetime:

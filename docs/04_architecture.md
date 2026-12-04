@@ -42,9 +42,9 @@ config/
 
 ## 1.1 Technology stack and deployment
 
-The MVP stack is Python 3.12, FastAPI for REST, pandas/pandas-ta for analytics, SQLite behind a Repository port, Streamlit for the web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
+The MVP stack is Python 3.12, FastAPI for REST, pandas/pandas-ta for analytics, PostgreSQL behind Repository ports, SQLite in-memory for isolated tests, Streamlit for the web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
 
-SQLite is the MVP persistence engine and must implement a Repository interface rather than being imported directly by domain or strategy code. A PostgreSQL implementation can replace it later through the same port.
+PostgreSQL is the application persistence engine and is accessed only through Repository ports. SQLite in-memory supports fast persistence tests using the same SQLAlchemy adapter. Domain and strategy code must not import either database implementation.
 
 Telegram notifications shall include or provide a link back to the relevant Streamlit web-dashboard view.
 

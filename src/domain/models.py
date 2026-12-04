@@ -70,3 +70,56 @@ class FinalDecision:
     def __post_init__(self) -> None:
         if self.settlement_tag is None:
             self.settlement_tag = self.settlement_type.value
+
+
+@dataclass(frozen=True)
+class BacktestTrade:
+    ticker: str
+    entry_timestamp: datetime
+    exit_timestamp: datetime
+    entry_price: float
+    exit_price: float
+    quantity: float
+    net_pnl_egp: float
+    net_return_pct: float
+    exit_reason: str
+
+
+@dataclass(frozen=True)
+class BacktestReport:
+    total_trades: int
+    win_rate: float
+    total_net_return_pct: float
+    max_drawdown_pct: float
+    sharpe_ratio: float
+    profit_factor: float
+    trades: list[BacktestTrade] = field(default_factory=list)
+
+
+@dataclass
+class PaperTrade:
+    ticker: str
+    entry_price: float
+    quantity: float
+    opened_at: datetime
+    status: str = "OPEN"
+    id: int | None = None
+    signal_id: int | None = None
+    exit_price: float | None = None
+    net_pnl_egp: float | None = None
+    net_pnl_pct: float | None = None
+
+
+@dataclass(frozen=True)
+class PositionAdvice:
+    ticker: str
+    action_code: str
+    gross_pnl_pct: float
+    net_pnl_pct: float
+    nearest_support: float | None
+    nearest_resistance: float | None
+    suggested_trailing_stop: float | None
+    next_resistance_target: float | None
+    shariah_status: ShariahStatus
+    settlement_type: SettlementType
+    warning_banners: list[str] = field(default_factory=list)

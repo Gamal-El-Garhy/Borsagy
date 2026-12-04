@@ -392,6 +392,64 @@ def test_yfinance_multiindex_multiple_tickers_matches_requested(monkeypatch):
     assert bioc_candles[0].close == pytest.approx(367.0)
 
 
+def _bioc_three_year_frame() -> pd.DataFrame:
+    historical = [35.0 + index / 3.0 for index in range(31)]
+    closes = historical + [250.0, 300.0, 340.0, 360.0, 367.0]
+    return pd.DataFrame(
+        {
+            "Open": [close - 0.5 for close in closes],
+            "High": [close + 1.0 for close in closes],
+            "Low": [close - 1.0 for close in closes],
+            "Close": closes,
+            "Volume": [100000.0] * len(closes),
+        },
+        index=pd.date_range("2023-12-01", periods=len(closes), freq="MS"),
+    )
+
+
+def test_yfinance_historical_rally_uses_latest_five_for_bounds(monkeypatch):
+    frame = _bioc_three_year_frame()
+    assert float(frame["Close"].median()) < 80.0
+    monkeypatch.setattr(
+        "src.adapters.data.yfinance_adapter.yf.download",
+        lambda *args, **kwargs: frame,
+    )
+
+    candles = YFinanceAdapter().get_candles(
+        "BIOC.CA",
+        "1d",
+        datetime(2023, 12, 1, tzinfo=UTC),
+        datetime(2026, 12, 1, tzinfo=UTC),
+    )
+
+    assert len(candles) == 36
+    assert candles[0].close == pytest.approx(35.0)
+    assert candles[-1].close == pytest.approx(367.0)
+
+
+def test_yfinance_corrects_individual_100x_spike_in_multi_year_series(monkeypatch):
+    frame = _bioc_three_year_frame()
+    frame.iloc[-3, frame.columns.get_loc("Close")] = 34000.0
+    frame.iloc[-3, frame.columns.get_loc("Open")] = 33999.5
+    frame.iloc[-3, frame.columns.get_loc("High")] = 34001.0
+    frame.iloc[-3, frame.columns.get_loc("Low")] = 33999.0
+    monkeypatch.setattr(
+        "src.adapters.data.yfinance_adapter.yf.download",
+        lambda *args, **kwargs: frame,
+    )
+
+    candles = YFinanceAdapter().get_candles(
+        "BIOC.CA",
+        "1d",
+        datetime(2023, 12, 1, tzinfo=UTC),
+        datetime(2026, 12, 1, tzinfo=UTC),
+    )
+
+    assert len(candles) == 36
+    assert candles[-3].close == pytest.approx(340.0)
+    assert candles[-3].open == pytest.approx(339.995)
+
+
 class FakePiastreTradingViewHandler:
     def __init__(self, **kwargs):
         self.kwargs = kwargs

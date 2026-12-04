@@ -5,7 +5,9 @@ pandas-ta
 pytest
 python-dotenv
 requests
+sqlalchemy
 streamlit
+psycopg[binary]
 tradingview-ta
 uvicorn
 yfinance

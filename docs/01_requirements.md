@@ -113,7 +113,7 @@ The MVP shall use:
 - Python 3.12.
 - FastAPI for the REST API.
 - pandas and pandas-ta for analytics and price-action indicators.
-- SQLite for MVP persistence, accessed only through a Repository port so PostgreSQL can replace it with no core/domain rewrite.
+- PostgreSQL for application persistence, accessed only through a Repository port; SQLite in-memory is supported for isolated tests.
 - Streamlit for the MVP web dashboard.
 - python-telegram-bot for notifications that link back to the web dashboard.
 - pytest for unit and integration tests.

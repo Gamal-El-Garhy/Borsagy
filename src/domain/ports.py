@@ -3,7 +3,13 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from .models import Candle, TechnicalSignal
+from .models import (
+    Candle,
+    FinalDecision,
+    GeopoliticalAlert,
+    PaperTrade,
+    TechnicalSignal,
+)
 
 
 class IMarketDataProvider(ABC):
@@ -24,8 +30,8 @@ class INewsProvider(ABC):
         self,
         topics: Sequence[str],
         as_of: datetime,
-    ) -> Sequence[Any]:
-        """Return macro and geopolitical news items."""
+    ) -> Sequence[GeopoliticalAlert]:
+        """Return ticker-specific macro and geopolitical alerts."""
 
 
 class ISignalStrategy(ABC):
@@ -52,3 +58,35 @@ class ILLMProvider(ABC):
     @abstractmethod
     def generate(self, prompt: str, **kwargs: Any) -> str:
         """Generate a text response from a prompt."""
+
+
+class ICandleRepository(ABC):
+    @abstractmethod
+    def upsert_candle(self, candle: Candle) -> None:
+        """Insert or update one unique ticker/timeframe/timestamp candle."""
+
+    @abstractmethod
+    def get_candles(
+        self,
+        ticker: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> Sequence[Candle]:
+        """Read candles ordered by timestamp within the inclusive range."""
+
+
+class ISignalRepository(ABC):
+    @abstractmethod
+    def save_signal(self, signal: FinalDecision) -> int:
+        """Persist a signal log and return its generated identifier."""
+
+
+class IPaperTradeRepository(ABC):
+    @abstractmethod
+    def save_paper_trade(self, trade: PaperTrade) -> int:
+        """Persist or update one paper trade and return its identifier."""
+
+    @abstractmethod
+    def get_paper_trades(self, ticker: str | None = None) -> Sequence[PaperTrade]:
+        """Read paper trades, optionally filtered by ticker."""
