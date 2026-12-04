@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from statistics import median
 from zoneinfo import ZoneInfo
 
@@ -87,8 +87,12 @@ class TradingViewAdapter(IMarketDataProvider):
 
             start_cairo = self._to_cairo(start)
             end_cairo = self._to_cairo(end)
-            timestamp = timestamp.astimezone(ZoneInfo("Africa/Cairo"))
-            if not start_cairo <= timestamp <= end_cairo:
+            timestamp = timestamp.astimezone(CAIRO_TZ)
+            if timeframe == "1d":
+                in_range = start_cairo.date() <= timestamp.date() <= end_cairo.date()
+            else:
+                in_range = start_cairo <= timestamp <= end_cairo + timedelta(minutes=2)
+            if not in_range:
                 logging.warning(
                     "TradingView candle outside requested range for %s: "
                     "timestamp=%s start=%s end=%s",
