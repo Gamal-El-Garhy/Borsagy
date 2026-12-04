@@ -1,7 +1,7 @@
 # Borsagy — Software Requirements Specification
 
 **Document:** `docs/01_requirements.md`  
-**Status:** Baseline, refined 2026-12-04 (8-ticker watchlist, non-blocking Shariah badge)  
+**Status:** Baseline, refined 2026-12-04 (8 tickers, `EGX33_VERIFIED` / `NON_EGX33_UNVERIFIED` badge, geopolitics pass-through)
 **Audience:** Engineering, research, and compliance reviewers
 
 ## 1. Project Vision
@@ -22,18 +22,18 @@ Design goals for this baseline:
 
 The MVP watches eight EGX tickers. Symbols use the `.CA` suffix so data providers and storage agree on identity. Every name runs through the same technical, geopolitical, and backtesting pipeline. Shariah status is a badge on the output, not a reason to skip or thin out that work.
 
-| Ticker | Name / sector | Compliance note |
+| Ticker | Name / sector | Shariah badge |
 | --- | --- | --- |
-| `TMGH.CA` | Core watchlist | Verified member of the EGX 33 Shariah Index |
-| `ETEL.CA` | Core watchlist | Verified member of the EGX 33 Shariah Index |
-| `EGAL.CA` | Core watchlist | Verified member of the EGX 33 Shariah Index |
-| `ADIB.CA` | Core watchlist | Verified member of the EGX 33 Shariah Index |
-| `EFIH.CA` | Core watchlist | Verified member of the EGX 33 Shariah Index |
-| `ABUK.CA` | Extended watchlist | Not in EGX 33. Informational Shariah badge plus high-volatility risk checks. Full pipeline. |
-| `CRST.CA` | Extended watchlist | Not in EGX 33. Informational Shariah badge plus high-volatility risk checks. Full pipeline. |
-| `BIOC.CA` | GlaxoSmithKline Egypt — Healthcare & Pharmaceuticals | Not in EGX 33. Informational Shariah badge. Full pipeline, equal to every other ticker. |
+| `TMGH.CA` | Core watchlist | `EGX33_VERIFIED` |
+| `ETEL.CA` | Core watchlist | `EGX33_VERIFIED` |
+| `EGAL.CA` | Core watchlist | `EGX33_VERIFIED` |
+| `ADIB.CA` | Core watchlist | `EGX33_VERIFIED` |
+| `EFIH.CA` | Core watchlist | `EGX33_VERIFIED` |
+| `ABUK.CA` | Extended watchlist | `NON_EGX33_UNVERIFIED`. Full pipeline, plus high-volatility risk checks. |
+| `CRST.CA` | Extended watchlist | `NON_EGX33_UNVERIFIED`. Full pipeline, plus high-volatility risk checks. |
+| `BIOC.CA` | GlaxoSmithKline Egypt — Healthcare & Pharmaceuticals | `NON_EGX33_UNVERIFIED`. Full pipeline, equal to every other ticker. |
 
-`TMGH.CA`, `ETEL.CA`, `EGAL.CA`, `ADIB.CA`, and `EFIH.CA` are the verified EGX 33 subset. `ABUK.CA`, `CRST.CA`, and `BIOC.CA` are non-EGX 33 names: they receive the same analysis and the final output shows their Shariah status badge. Membership must be re-checked against the published EGX 33 list; the table above is the starter assumption, not a permanent legal determination.
+`TMGH.CA`, `ETEL.CA`, `EGAL.CA`, `ADIB.CA`, and `EFIH.CA` start as `EGX33_VERIFIED`. `ABUK.CA`, `CRST.CA`, and `BIOC.CA` start as `NON_EGX33_UNVERIFIED` and still run the full technical, geopolitical, and backtesting pipeline. Membership must be re-checked against the published EGX 33 list; the table above is the starter assumption, not a permanent legal determination.
 
 ## 3. Functional Requirements
 
@@ -58,24 +58,24 @@ The rules engine encodes market mechanics that change position value and whether
 
 It shall:
 
-- Distinguish `T+0` stocks (same-day sell permitted) from `T+2` settlement stocks (sale constrained by the settlement cycle).
-- Remain aware of the 10% trading halt and the 20% daily price limit, and surface when a name is halted or pressed against the daily limit so signals are not treated as freely executable.
+- Distinguish `T+0` stocks (same-day sell permitted) from `T+2` settlement stocks (sale constrained by the settlement cycle). Settlement class is carried on the decision. It is not a hard veto.
+- Treat a trading halt and near-zero liquidity as hard vetoes. Remain aware of the 10% trading halt and the 20% daily price limit, and show when price is pressed against the daily limit. The daily limit is context for the operator. It is not itself a hard veto.
 - Compute net profit and loss after brokerage and after EGX and MCDR fees. Gross price change is not reported as P&L.
 
 Fee amounts and the T+0 / T+2 classification are configuration or reference data consumed by the domain, not constants buried in a notifier.
 
 ### 3.3 Shariah Status Badge (informational, non-blocking)
 
-The Shariah component is strictly an informational badge and tagger. It cross-checks each ticker against the EGX 33 list and attaches the result to the final output. It does not block, veto, downgrade, skip, or shorten any other stage.
+The Shariah stage is strictly an informational badge. The only badge values are `EGX33_VERIFIED` and `NON_EGX33_UNVERIFIED`. The stage attaches one of those values and continues. It does not change confidence, position size, or the pass/veto outcome, and it does not skip later stages.
 
 It shall:
 
-- Mark verified EGX 33 names with a compliant badge.
-- Tag names that are absent or disputed. In the starter set those names are `BIOC.CA`, `ABUK.CA`, and `CRST.CA`.
-- Run `BIOC.CA`, `ABUK.CA`, and `CRST.CA` through the exact same full technical, geopolitical, and backtesting pipeline as EGX 33 names, with equal priority and equal efficiency. The only difference in the output is the Shariah status badge.
-- Expose the badge for alerts, paper trades, and backtest reports. The system must not infer compliance from sector, name, or prior user preference, and it must not drop a name because the badge is non-EGX 33.
+- Set `EGX33_VERIFIED` only when the ticker is on the published EGX 33 list. The starter verified set is `TMGH.CA`, `ETEL.CA`, `EGAL.CA`, `ADIB.CA`, and `EFIH.CA`.
+- Set `NON_EGX33_UNVERIFIED` for every other name, including `ABUK.CA`, `CRST.CA`, and `BIOC.CA`. A missing or failed list lookup uses `NON_EGX33_UNVERIFIED`.
+- Run `ABUK.CA`, `CRST.CA`, and `BIOC.CA` through the exact same full technical, geopolitical, and backtesting pipeline as verified names, with equal priority and equal efficiency. The badge is the only Shariah difference on the output.
+- Show the badge on alerts, paper trades, and backtest reports. Compliance is not inferred from sector, name, or prior user preference.
 
-The badge is decision support. It is not a fatwa, not a substitute for the operator’s own review, and not a risk-gate input.
+The badge is decision support for the operator. It is not a fatwa.
 
 ### 3.4 Geopolitical and Macro Risk Agent
 
@@ -88,7 +88,7 @@ Coverage for the MVP includes:
 - Red Sea and Suez disruptions
 - Global aluminum and fertilizer prices
 
-The agent emits a risk score and a short sector-impact rationale. It does not place orders. When its score conflicts with a technical signal, the Risk Manager gate in the pipeline resolves the conflict (see ambiguities: signal conflict resolution).
+The agent emits a risk score and a short sector-impact rationale. It does not place orders. When the technical agent signals BUY and this agent flags HIGH RISK, the pipeline keeps the BUY and attaches a confidence score penalty, a reduced position-size suggestion, and an explicit red warning banner. The operator makes the final decision. See ambiguities: signal conflict resolution.
 
 ### 3.5 Backtesting and Paper Trading Engine
 
@@ -100,11 +100,26 @@ The engine shall:
 - Report at least Win Rate, Maximum Drawdown, and Sharpe Ratio.
 - Support paper trading so signals can be tracked forward without live execution.
 - Apply the same market-rules netting (brokerage and EGX/MCDR fees) used in the live decision path, so backtests do not look better than paper results by ignoring costs or settlement.
-- Backtest every starter ticker, including `BIOC.CA`, `ABUK.CA`, and `CRST.CA`, on that same path. Attach the Shariah badge to the report. Do not omit or down-rank a name because it is outside EGX 33.
+- Backtest every starter ticker, including `ABUK.CA`, `CRST.CA`, and `BIOC.CA`, on that same path. Attach `EGX33_VERIFIED` or `NON_EGX33_UNVERIFIED`. Do not omit or down-rank a name because its badge is `NON_EGX33_UNVERIFIED`.
 
-Alerts are a consequence of a validated strategy plus current market facts plus the risk gate. They are not a side effect of a single indicator print.
+Alerts are a consequence of a validated strategy plus current market facts. A HIGH RISK geopolitics flag travels with the alert as a penalty, a smaller suggested size, and a red warning banner. A hard veto, reserved for a failed data sanity check, a trading halt, or near-zero liquidity, stops the actionable alert.
 
 ## 4. Non-Functional Requirements
+
+### 4.0 Technology stack
+
+The MVP shall use:
+
+- Python 3.12.
+- FastAPI for the REST API.
+- pandas and pandas-ta for analytics and price-action indicators.
+- SQLite for MVP persistence, accessed only through a Repository port so PostgreSQL can replace it with no core/domain rewrite.
+- Streamlit for the MVP web dashboard.
+- python-telegram-bot for notifications that link back to the web dashboard.
+- pytest for unit and integration tests.
+- Docker with a `Dockerfile` and `docker-compose.yml` for one-command local deployment.
+
+Kubernetes and managed container orchestration are out of scope for the MVP.
 
 ### 4.1 Hexagonal Architecture (Ports and Adapters)
 
@@ -122,15 +137,24 @@ Intended layout (created in later phases, not in this step):
 
 Domain and strategy code must not import Telegram, HTTP clients, or vendor SDKs. Adapters implement ports such as `IMarketDataProvider`. Replacing yfinance with a paid EGX feed must not require edits to strategy or price-action logic.
 
-### 4.2 Testability
+### 4.2 API, web access, and deployment
+
+- The REST API shall return HTTP response status within 500 ms at the 95th percentile for non-feed-network operations in the MVP test environment.
+- Feed and external-news requests may take longer, but the API shall return a bounded response or a documented async/pending state rather than waiting indefinitely.
+- FastAPI endpoints shall have CORS restricted to configured dashboard origins; credentials and wild-card CORS origins shall not be combined.
+- The MVP shall apply basic rate limiting to public API routes and shall return HTTP 429 when a client exceeds the configured limit.
+- Authentication/authorization for the initial local deployment may remain configurable, but secret-bearing endpoints shall not be exposed without a configured authentication mechanism.
+- Docker portability is mandatory: the repository shall provide a `Dockerfile` and `docker-compose.yml` that start the API and Streamlit dashboard with one command. Kubernetes manifests and Kubernetes-only dependencies are out of scope.
+
+### 4.3 Testability
 
 Domain modules, strategies, the rules engine, and the risk gate shall be unit-testable with `pytest` using in-memory fixtures. Tests must not require a live feed, a broker, or a Telegram token.
 
-### 4.3 Logging
+### 4.4 Logging
 
-The platform shall log operational events (data normalization, calendar skips, risk-gate vetoes, paper-trade marks, alert decisions) through a single logging approach. Secrets, tokens, and proprietary strategy weights must never appear in logs.
+The platform shall log operational events (data normalization, calendar skips, hard vetoes, geopolitics confidence penalties, paper-trade marks, alert decisions) through a single logging approach. Secrets, tokens, and proprietary strategy weights must never appear in logs.
 
-### 4.4 Privacy of proprietary weights
+### 4.5 Privacy of proprietary weights
 
 Strategy architecture may be prepared for a public-ready repository. Numeric proprietary weights belong under `config/private_alpha/` and are gitignored. Application code must load them from configuration, not embed them in source.
 
@@ -139,5 +163,6 @@ Strategy architecture may be prepared for a public-ready repository. Numeric pro
 - Automated live order routing or custody of client assets
 - Retail broker API integration
 - Sub-hourly decisioning that depends on a real-time tick feed (the MVP decides on confirmed 1H and 1D candles)
-- Treating `BIOC.CA`, `ABUK.CA`, or `CRST.CA` as EGX 33 names without an explicit Shariah status badge
-- Using Shariah status to block, skip, or thin the technical, geopolitical, or backtesting pipeline
+- Treating `ABUK.CA`, `CRST.CA`, or `BIOC.CA` as `EGX33_VERIFIED`
+- Using the Shariah badge to block, skip, or thin the technical, geopolitical, or backtesting pipeline
+- Hiding or hard-vetoing a technical BUY because the geopolitics agent flagged HIGH RISK

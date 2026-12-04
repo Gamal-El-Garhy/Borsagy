@@ -1,7 +1,7 @@
 # Borsagy — EGX Ambiguities and Engineering Resolutions
 
 **Document:** `docs/02_ambiguities.md`  
-**Status:** Baseline, refined 2026-12-04 (non-blocking Shariah badge, `BIOC.CA` included)  
+**Status:** Baseline, refined 2026-12-04 (badge codes locked, geopolitics pass-through, hard veto limited)
 **Purpose:** Freeze the market ambiguities that would otherwise leak into strategy code as one-off fixes. Each item states the ambiguity and the exact resolution the implementation must follow.
 
 ## 1. Piastres versus EGP (100× scaling bug in free feeds)
@@ -10,10 +10,11 @@
 
 **Resolution.**
 
-- Before a bar is stored, compare its latest close to configured reference bounds for that ticker (plausible EGP price band maintained as reference data).
-- If the close is about 100× outside the band in either direction, divide or multiply by 100 so the value falls inside the band, and record that a scale normalization occurred.
-- If the close is outside the band and a 100× correction still does not land inside the band, reject the bar, log the rejection, and do not persist it.
-- All downstream domain logic (pivots, limits, fees, paper P&L) consumes only normalized EGP prices. Adapters perform the check; strategies never re-scale.
+- `YFinanceAdapter` owns ingestion-time normalization. Before a bar is stored, it compares the latest close to configured reference bounds for that ticker (plausible EGP price band maintained as reference data).
+- If the close is about 100× outside the band in either direction, `YFinanceAdapter` divides or multiplies by 100 so the value falls inside the band, and records that a scale normalization occurred.
+- If the close is outside the band and a 100× correction still does not land inside the band, the adapter rejects the bar, logs the rejection, and does not persist it.
+- All downstream domain logic (pivots, limits, fees, paper P&L) consumes normalized EGP prices. Only `YFinanceAdapter` performs the 100× piastre-to-EGP ingestion conversion; strategies never re-scale.
+- `DataSanityStage` is a separate integrity boundary. It verifies final EGP price bounds and required candle fields on already-normalized values, and it hard-vetoes a bar that fails final sanity. It must not perform or duplicate 100× normalization.
 
 ## 2. Free intraday data delay (`yfinance`, about 15–20 minutes)
 
@@ -38,15 +39,18 @@
 
 ## 4. Signal conflict resolution (technical BUY versus geopolitical HIGH RISK)
 
-**Ambiguity.** The technical path can emit BUY while the geopolitical and macro agent flags HIGH RISK for the same name (USD/EGP shock, energy, Red Sea/Suez, aluminum, fertilizer). Leaving both outputs unranked double-signals the operator or, worse, lets the technical alert win by default.
+**Ambiguity.** The technical path can emit BUY while the geopolitical and macro agent flags HIGH RISK for the same name (USD/EGP shock, energy, Red Sea/Suez, aluminum, fertilizer). Dropping the BUY hides a valid technical read. Letting the raw BUY through with unchanged confidence hides the macro warning.
 
 **Resolution.**
 
-- A Risk Manager gate in `src/pipeline` is the only component that turns agent outputs into an alert decision.
-- Inputs that can downgrade or veto are the technical signal, the geopolitical risk score, and market-rule blocks (halt, daily limit, liquidity, settlement). Shariah status travels with the decision as a badge and is not one of those inputs.
-- If the technical agent says BUY and the geopolitical agent flags HIGH RISK, the gate downgrades the action (BUY becomes a reduced-conviction or watch state) or vetoes it. It must not pass the raw BUY through unchanged.
-- The alert payload records the gate outcome and the reason (which agent downgraded or vetoed). Paper trading marks the gated decision, not the pre-gate technical signal.
-- Veto and downgrade thresholds live in configuration, including non-secret risk policy. Proprietary numeric weights, if any, stay under `config/private_alpha/` and out of git.
+- The Risk & Compliance Pipeline in `src/pipeline` is the only component that combines agent outputs into the alert payload.
+- When the technical agent signals BUY and the geopolitics agent flags HIGH RISK, the pipeline passes the BUY through. It applies a confidence score penalty, attaches a reduced position-size suggestion, and sets an explicit red warning banner. The operator makes the final decision.
+- The pipeline does not hide that BUY and does not hard-veto it because of HIGH RISK.
+- Hard veto is reserved for three conditions only: the stock is halted, the data sanity check failed, or liquidity is near zero. A hard veto stops the actionable alert and records the reason.
+- The 20% daily limit and `T+0` / `T+2` settlement stay on the payload as context. They are not hard vetoes.
+- The Shariah badge travels with the decision and does not change confidence, size, or veto state.
+- Paper trading records the passed-through decision, including the penalty, the suggested size, and the red warning when HIGH RISK is set.
+- The penalty size and the reduced-size suggestion live in configuration. Proprietary numeric weights, if any, stay under `config/private_alpha/` and out of git.
 
 ## 5. Shariah ambiguity (`BIOC.CA`, `CRST.CA`, and `ABUK.CA` are not in EGX 33)
 
@@ -54,13 +58,12 @@
 
 **Resolution.**
 
-- The Shariah stage is strictly an informational badge and tagger. It does not pass, downgrade, or veto. It tags, then the chain always continues.
-- `BIOC.CA`, `ABUK.CA`, and `CRST.CA` run through the exact same full technical, geopolitical, and backtesting pipeline as `TMGH.CA`, `ETEL.CA`, `EGAL.CA`, `ADIB.CA`, and `EFIH.CA`, with equal priority and equal efficiency. No stage may early-return because the badge is non-EGX 33.
-- Status comes from the EGX 33 list, not from “present on the watchlist” and not from sector.
-- The five verified EGX 33 names still display a badge driven by that status.
-- `BIOC.CA`, `CRST.CA`, and `ABUK.CA` display an explicit badge that states they are not EGX 33 names. The badge is mandatory on every signal, paper position, and backtest; a blank badge is a defect.
-- The system never defaults a missing or failed list lookup to “compliant.” Unknown is tagged unknown, and the pipeline still runs in full.
-- High-volatility risk checks still run for `ABUK.CA` and `CRST.CA`, and the full risk path still runs for `BIOC.CA`. Volatility does not clear the Shariah badge, and the badge does not replace or block a volatility or geopolitical check.
+- The Shariah stage writes exactly one badge: `EGX33_VERIFIED` or `NON_EGX33_UNVERIFIED`. It then always continues. It does not change confidence, position size, or hard-veto state.
+- `ABUK.CA`, `CRST.CA`, and `BIOC.CA` run through the exact same full technical, geopolitical, and backtesting pipeline as `TMGH.CA`, `ETEL.CA`, `EGAL.CA`, `ADIB.CA`, and `EFIH.CA`, with equal priority and equal efficiency. No stage may early-return because the badge is `NON_EGX33_UNVERIFIED`.
+- `EGX33_VERIFIED` is set only from the published EGX 33 list, not from watchlist membership and not from sector.
+- The five verified names display `EGX33_VERIFIED`. `ABUK.CA`, `CRST.CA`, and `BIOC.CA` display `NON_EGX33_UNVERIFIED` on every signal, paper position, and backtest. A blank badge is a defect.
+- A missing or failed list lookup is `NON_EGX33_UNVERIFIED`, and the pipeline still runs in full.
+- High-volatility risk checks still run for `ABUK.CA` and `CRST.CA`, and the full risk path still runs for `BIOC.CA`. Volatility does not clear the badge, and the badge does not replace a volatility or geopolitical warning.
 
 ## Traceability
 
@@ -69,5 +72,5 @@
 | 100× price scale | Market-data adapter, before persistence |
 | Delayed free feed | `IMarketDataProvider`; MVP timeframe policy in the pipeline |
 | Sun–Thu and holidays | Calendar port; adapters normalize timezone |
-| BUY vs HIGH RISK | Risk Manager gate in `src/pipeline` |
-| Non-EGX 33 names (`BIOC.CA`, `ABUK.CA`, `CRST.CA`) | Non-blocking Shariah badge on the final output; same full pipeline as EGX 33 names |
+| BUY vs HIGH RISK | Pass-through in `src/pipeline`: confidence penalty, reduced size, red warning banner. Hard veto only for halt, failed sanity, or near-zero liquidity |
+| Non-EGX 33 names (`ABUK.CA`, `CRST.CA`, `BIOC.CA`) | Badge `NON_EGX33_UNVERIFIED`; same full pipeline as `EGX33_VERIFIED` names |

@@ -1,22 +1,25 @@
 # Borsagy — Software Architecture
 
 **Document:** `docs/04_architecture.md`  
-**Status:** Baseline, 2026-12-04  
+**Status:** Revised 2026-12-04
 **Companions:** `docs/01_requirements.md`, `docs/02_ambiguities.md`, `docs/03_diagrams.md`
 
-This document freezes the source layout, the four ports, and the dependency rule. It specifies interfaces. It is not application code. Implementations arrive in a later phase.
+This document freezes the source layout, SOLID boundaries, the four patterns, and the public/private split. Interface sketches below are the contract. They are not application code. Implementations arrive in a later phase.
 
 ## 1. Source layout
 
 ```text
 src/
   domain/                      # entities, value objects, EGX rules, P&L facts
+  core/                        # in-process EventBus and core-only composition types
   strategies/                  # sample ISignalStrategy classes (public)
-  pipeline/                    # IPipelineStage chain, Risk Manager gate
+  pipeline/                    # IPipelineStage chain
   agents/                      # technical, Shariah tagger, geopolitics
   adapters/
-    data/                      # IMarketDataProvider, INewsProvider, calendar, disclosures
+    data/                      # YFinanceAdapter, MacroNewsAdapter, calendar, disclosures
     notifications/             # Telegram, web dashboard subscribers
+  api/                         # FastAPI REST API
+  web/                         # Streamlit MVP dashboard
 tests/                         # pytest; no network and no tokens required
 config/
   private_alpha/               # proprietary weights (gitignored, not in src/)
@@ -24,23 +27,87 @@ config/
 
 | Path | Responsibility |
 | --- | --- |
-| `src/domain/` | Candles, swings, ranges, settlement class, fee-netted P&L, Shariah badge value, decisions |
+| `src/domain/` | Candles, swings, ranges, settlement class, fee-netted P&L, badge enum, confidence, decisions |
+| `src/core/` | In-process `EventBus` and core-only shared types. No HTTP, vendor, database, UI, or notification imports |
 | `src/strategies/` | Pluggable price-action strategies. Sample strategies live here and stay free of secret weights |
-| `src/pipeline/` | Chain of Responsibility for sanity, liquidity and T+0/T+2, Shariah tag, geopolitical score, fees and net P&L |
-| `src/agents/` | Multi-agent engine: technical readout, Shariah tagger, geopolitical and macro scoring |
-| `src/adapters/data/` | yfinance, EGX disclosures, news, and the EGX calendar. Only this tree talks to those vendors |
+| `src/pipeline/` | Chain of Responsibility: data sanity, market rules, Shariah tag, geopolitics multiplier, fees and net P&L |
+| `src/agents/` | Technical readout, Shariah tagger, geopolitical and macro scoring |
+| `src/adapters/data/` | `YFinanceAdapter`, `MacroNewsAdapter`, EGX disclosures, and the EGX calendar. Only this tree talks to those vendors |
 | `src/adapters/notifications/` | Telegram bot and web dashboard. Format and deliver. No business rules |
+| `src/api/` | FastAPI REST endpoints and API composition |
+| `src/web/` | Streamlit MVP dashboard |
 | `tests/` | Unit tests for domain, strategies, pipeline stages, and in-memory adapters |
 
-`EventBus` and the paper-trading subscriber sit on the output side. The bus is the pub/sub port. The paper-trading store is an `IEventSubscriber`, as are Telegram and the web dashboard. Subscriber implementations that touch I/O live under `src/adapters/`. The bus interface itself stays free of those SDKs so the pipeline can publish without importing them.
+`EventBus` is an in-process pub/sub component inside `src/core/` for MVP code, with zero external imports. Telegram, the web dashboard, and the paper-trading store implement `IEventSubscriber` in `src/adapters/`. The bus does not import those SDKs.
 
-## 2. Design patterns and ports
+## 1.1 Technology stack and deployment
 
-Types named below (`Candle`, `NewsItem`, `Signal`, `DecisionContext`, `DomainEvent`) are domain types. Their fields are defined when the domain is implemented. Signatures here are the contract.
+The MVP stack is Python 3.12, FastAPI for REST, pandas/pandas-ta for analytics, SQLite behind a Repository port, Streamlit for the web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
 
-### 2.1 Adapter — `IMarketDataProvider` and `INewsProvider`
+SQLite is the MVP persistence engine and must implement a Repository interface rather than being imported directly by domain or strategy code. A PostgreSQL implementation can replace it later through the same port.
 
-Input adapters translate vendor payloads into domain objects. Callers depend on the port.
+Telegram notifications shall include or provide a link back to the relevant Streamlit web-dashboard view.
+
+Docker portability is mandatory: the repository shall include a `Dockerfile` and `docker-compose.yml` that start the API and Streamlit dashboard for one-command local deployment. Kubernetes manifests and managed orchestration are deferred and out of scope for the MVP.
+
+API targets: non-feed-network operations should meet a 95th-percentile response time of 500 ms in the MVP test environment. External feed calls require bounded timeouts and a bounded response or async/pending state. Basic CORS restrictions and route rate limiting are required.
+
+## 2. SOLID
+
+### 2.1 Single Responsibility (SRP)
+
+Each module owns one reason to change.
+
+| Module | Owns | Does not own |
+| --- | --- | --- |
+| Candle math in `src/domain/` | Swings, ranges, wicks, higher-close structure | Piastre scaling, Telegram text |
+| Data sanity stage | Verify final normalized EGP bounds and candle integrity, then accept or hard-veto | 100× piastre scaling and strategy signals |
+| Market rules stage | 10% halt and near-zero-liquidity hard vetoes; 20% limit proximity context; attach `T+0` or `T+2` | Shariah tagging, geopolitical scoring |
+| Shariah badge stage | Write `EGX33_VERIFIED` or `NON_EGX33_UNVERIFIED` | Confidence, size, veto |
+| Geopolitics risk stage | Confidence penalty, reduced size suggestion, red warning flag | Hiding or vetoing the BUY |
+| Fees stage | Brokerage plus EGX/MCDR net P&L | Signal direction |
+| Notification adapters | Render the payload, including the red banner | Deciding the payload |
+
+### 2.2 Open/Closed (OCP)
+
+The strategy engine and the pipeline runner are closed to modification. New price-action rules are new `ISignalStrategy` classes registered with the engine. New compliance steps are new `IPipelineStage` classes inserted in the chain. Existing strategy classes and existing stages stay unchanged when a new one is added.
+
+### 2.3 Liskov Substitution (LSP)
+
+Any `IMarketDataProvider` can replace any other. `YFinanceAdapter` and a future paid EGX feed both return normalized EGP candles for the same call. Callers in `domain/`, `strategies/`, `pipeline/`, and `agents/` do not branch on the concrete class. The same rule applies to `INewsProvider`, `ISignalStrategy`, `IPipelineStage`, and `IEventSubscriber`: a substitute honors the contract, including “Shariah only tags” and “HIGH RISK does not hard-veto.”
+
+### 2.4 Interface Segregation (ISP)
+
+Callers depend on small ports, not on a single “platform” interface.
+
+| Port | Callers need |
+| --- | --- |
+| `IMarketDataProvider` | Confirmed candles |
+| `INewsProvider` | Macro and geopolitical items |
+| `ISignalStrategy` | One `evaluate` on a market context |
+| `IPipelineStage` | One `process` on a decision context |
+| `IEventSubscriber` | One `handle` for an already-built event |
+
+A strategy does not gain news methods. A Telegram subscriber does not gain candle methods.
+
+### 2.5 Dependency Inversion (DIP)
+
+`src/domain/` and `src/pipeline/` depend on abstract ports and domain types. They do not import `yfinance`, `python-telegram-bot`, HTTP clients, or UI frameworks. Concrete adapters in `src/adapters/` implement the ports and are wired at the composition root. Tests substitute in-memory fakes that implement the same ports.
+
+Allowed direction:
+
+```text
+adapters  -->  pipeline / agents / strategies  -->  domain
+tests     -->  any of the above, through ports and fakes
+```
+
+## 3. Design patterns and ports
+
+Types named below (`Candle`, `NewsItem`, `Signal`, `DecisionContext`, `DomainEvent`) are domain types. Fields are defined when the domain is implemented.
+
+Badge values on `DecisionContext` are `EGX33_VERIFIED` and `NON_EGX33_UNVERIFIED`.
+
+### 3.1 Adapter — `IMarketDataProvider` and `INewsProvider`
 
 ```python
 class IMarketDataProvider(ABC):
@@ -68,11 +135,13 @@ class INewsProvider(ABC):
         """Return news items relevant to the given topics as of a timestamp."""
 ```
 
-The yfinance adapter is one `IMarketDataProvider`. A paid EGX feed is another. Neither is imported by `domain/`, `strategies/`, `pipeline/`, or `agents/`.
+`YFinanceAdapter` is one `IMarketDataProvider`. `PaidEgxFeedAdapter` is the future substitute. `MacroNewsAdapter` is the MVP `INewsProvider`.
 
-### 2.2 Strategy — `ISignalStrategy`
+The normalization boundary is deliberately split. `YFinanceAdapter` owns the 100× piastre-to-EGP conversion during ingestion and records that normalization before persistence. The core receives EGP candles. `DataSanityStage` never rescales; it validates only the final normalized EGP candle fields and configured final price bounds. A failed final EGP sanity check is a hard veto.
 
-Each price-action rule (swing high/low, retest, higher-close plus volume and upper-wick check) is its own class. The engine holds a sequence of strategies and does not branch on class names.
+### 3.2 Strategy — `ISignalStrategy`
+
+Swing high/low, retest, and higher-close plus volume and upper-wick checks are separate classes. The engine holds a sequence of strategies and does not branch on class names.
 
 ```python
 class ISignalStrategy(ABC):
@@ -83,9 +152,18 @@ class ISignalStrategy(ABC):
         """Read domain facts and return a signal. Do not notify or persist."""
 ```
 
-### 2.3 Chain of Responsibility — `IPipelineStage`
+### 3.3 Chain of Responsibility — `IPipelineStage`
 
-Stages run in order: Sanity Check, Liquidity and T+0/T+2 Check, Shariah Status Badge (non-blocking), Geopolitical Risk Score, EGX Fees and Net P&L Check. A stage returns the context, optionally downgraded or vetoed. The Shariah stage writes the badge and always leaves the decision continuable. It has no veto and no downgrade.
+Order:
+
+1. Data Sanity Check. Failed sanity is a hard veto.
+2. `MarketRulesStage`.
+   - It explicitly owns: (a) 10% trading-halt and near-zero-liquidity hard vetoes, (b) 20% daily price-limit proximity as non-veto context, and (c) attaching the `T+0` versus `T+2` settlement classification tag to the decision.
+3. Shariah Badge Tagger. Writes the badge and always continues.
+4. Geopolitics Risk Multiplier. On HIGH RISK, applies a confidence penalty, a reduced position-size suggestion, and a red warning flag, then continues. It does not hard-veto.
+5. EGX Fees and Net P&L Calculator. Writes net P&L and continues.
+
+A hard veto stops later stages and suppresses the actionable alert. The reason is kept on the context.
 
 ```python
 class IPipelineStage(ABC):
@@ -93,14 +171,12 @@ class IPipelineStage(ABC):
 
     @abstractmethod
     def process(self, context: DecisionContext) -> DecisionContext:
-        """Return context with this stage applied. Shariah only tags."""
+        """Return context with this stage applied."""
 ```
 
-The pipeline stops calling later stages after a veto from a stage that is allowed to veto. The Shariah stage is not allowed to veto.
+### 3.4 Observer — `EventBus` and `IEventSubscriber`
 
-### 2.4 Observer — `EventBus` and `IEventSubscriber`
-
-Signal generation publishes a domain event. Telegram, the web dashboard, and the paper-trading log subscribe. Adding a subscriber does not change strategies or the pipeline.
+The pipeline publishes one domain event. Telegram, the web dashboard, and the paper-trading log subscribe. The red warning banner is already on the event. Subscribers render it. They do not recompute the penalty.
 
 ```python
 class IEventSubscriber(ABC):
@@ -108,7 +184,7 @@ class IEventSubscriber(ABC):
 
     @abstractmethod
     def handle(self, event: DomainEvent) -> None:
-        """Accept one already-gated decision, including its Shariah badge."""
+        """Accept one decision, including badge, confidence, size, and warning."""
 
 class EventBus:
     """In-process pub/sub. No Telegram, HTTP, or database imports."""
@@ -120,30 +196,19 @@ class EventBus:
         """Deliver the event to every subscriber."""
 ```
 
-## 3. Dependency rule
-
-`src/domain/` depends on the Python standard library only. It does not import `yfinance`, Telegram client libraries, HTTP stacks, or UI frameworks.
-
-Allowed direction:
-
-```text
-adapters  -->  pipeline / agents / strategies  -->  domain
-tests     -->  any of the above, preferably through ports and fakes
-```
-
-`strategies/`, `pipeline/`, and `agents/` may depend on `domain/` and on the abstract ports. They may not depend on adapter packages. Adapters implement the ports and may depend inward on `domain/`.
-
 ## 4. Public versus private boundary
 
 | Location | What belongs there | Git |
 | --- | --- | --- |
-| `src/strategies/` | Sample strategy classes and the `ISignalStrategy` contract usage | Public-ready source |
-| `config/private_alpha/` | Proprietary weights and private numeric configs | Gitignored |
+| `src/strategies/` | Sample strategy classes and `ISignalStrategy` usage | Public-ready source |
+| `config/private_alpha/` | Proprietary weights and private numeric configs, including any private confidence-penalty coefficients | Gitignored |
 
-Strategies read weights through configuration loaded at the edge. They do not embed proprietary numbers in source, tests, docs, or logs. Sample strategies must still run when `config/private_alpha/` is absent, using documented non-secret defaults.
+Strategies and the geopolitics stage read weights through configuration loaded at the edge. They do not embed proprietary numbers in source, tests, docs, or logs. Sample strategies must still run when `config/private_alpha/` is absent, using documented non-secret defaults.
 
-## 5. Watchlist and Shariah rule (architecture constraints)
+## 5. Watchlist and decision rules
 
 The starter universe is eight tickers: `TMGH.CA`, `ETEL.CA`, `EGAL.CA`, `ADIB.CA`, `EFIH.CA`, `ABUK.CA`, `CRST.CA`, and `BIOC.CA` (GlaxoSmithKline Egypt — Healthcare & Pharmaceuticals).
 
-`BIOC.CA`, `ABUK.CA`, and `CRST.CA` are outside EGX 33. The pipeline schedules and evaluates them with the same stages, the same strategies, and the same backtest path as the EGX 33 names. The Shariah stage writes a status badge onto `DecisionContext` and onto the published `DomainEvent`. Subscribers display that badge. They do not drop the event because of it.
+`ABUK.CA`, `CRST.CA`, and `BIOC.CA` are `NON_EGX33_UNVERIFIED`. The pipeline schedules them with the same stages, the same strategies, and the same backtest path as the `EGX33_VERIFIED` names. Subscribers display the badge and do not drop the event because of it.
+
+A BUY plus geopolitical HIGH RISK is published with a lower confidence score, a reduced position-size suggestion, and a red warning banner. Hard veto remains limited to a failed data sanity check, a trading halt, or near-zero liquidity.
