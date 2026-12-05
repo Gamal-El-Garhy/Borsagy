@@ -1,10 +1,14 @@
 import logging
 import os
+import smtplib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Annotated, Literal, cast
+from email.message import EmailMessage
+from typing import Annotated, Any, Literal, cast
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -33,6 +37,7 @@ from ..auth.service import (
     AuthService,
     DuplicateEmailError,
     InvalidCredentialsError,
+    InvalidPasswordResetTokenError,
     SessionInvalidatedError,
 )
 from ..backtesting.engine import BacktestEngine
@@ -75,7 +80,36 @@ CAIRO_TZ = ZoneInfo("Africa/Cairo")
 MAX_TRACKED_RATE_LIMIT_CLIENTS = 5000
 RATE_LIMIT_CLEANUP_INTERVAL_SECONDS = 60.0
 MAX_PORTFOLIO_IMPORT_BYTES = 5 * 1024 * 1024
+INDICES_SUMMARY_TIMEOUT_SECONDS = 5.0
+PASSWORD_RESET_SUCCESS_MESSAGE = (
+    "If the account exists, password reset instructions have been sent."
+)
 IndexName = Literal["EGX30", "EGX70", "EGX33", "EGX100"]
+
+
+def _send_password_reset_email(email: str, token: str) -> None:
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_username = os.getenv("SMTP_USERNAME", "").strip()
+    smtp_password = os.getenv("SMTP_PASSWORD", "")
+    sender = os.getenv("SMTP_FROM", "noreply@borsagy.local").strip()
+    frontend_url = os.getenv("FRONTEND_BASE_URL", "http://localhost:3000").rstrip("/")
+    reset_url = f"{frontend_url}/login?{urlencode({'reset_token': token})}"
+    message = EmailMessage()
+    message["Subject"] = "Reset your Borsagy password"
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(
+        "Use this link within 15 minutes to reset your Borsagy password:\n\n"
+        f"{reset_url}\n"
+    )
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as smtp:
+        smtp.starttls()
+        if smtp_username:
+            if not smtp_password:
+                raise ValueError("SMTP_PASSWORD is required when SMTP_USERNAME is set")
+            smtp.login(smtp_username, smtp_password)
+        smtp.send_message(message)
 
 
 @dataclass
@@ -261,6 +295,15 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=4096)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class AuthUserResponse(BaseModel):
     id: int
     email: str
@@ -419,8 +462,27 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             request.method == "GET"
             and request.url.path in {"/scan", "/chart-data", "/indices/summary"}
         )
+        cache_user_id: int | str = "anon"
+        if cacheable:
+            authorization = request.headers.get("authorization", "")
+            scheme, separator, credentials = authorization.partition(" ")
+            current_auth_service: AuthService | None = app.state.auth_service
+            if (
+                separator
+                and scheme.casefold() == "bearer"
+                and credentials.strip()
+                and current_auth_service is not None
+            ):
+                try:
+                    user = current_auth_service.authenticate(credentials.strip())
+                except (AuthConfigurationError, AuthenticationError):
+                    cache_user_id = "anon"
+                else:
+                    if user.id is not None:
+                        cache_user_id = user.id
         cache_key = (
             request.url.path,
+            cache_user_id,
             request.headers.get("origin", ""),
             tuple(
                 sorted(
@@ -576,6 +638,61 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             access_token=token,
             user=_auth_user_response(user),
         )
+
+    @app.post("/auth/forgot-password", status_code=202)
+    def forgot_password(request: ForgotPasswordRequest) -> dict[str, str]:
+        smtp_host = os.getenv("SMTP_HOST", "").strip()
+        app_environment = os.getenv("APP_ENV", "production").casefold()
+        if not smtp_host and app_environment in {"prod", "production"}:
+            raise HTTPException(
+                status_code=503,
+                detail="Password reset delivery is not configured",
+            )
+        try:
+            token = require_auth_service().create_password_reset_token(request.email)
+        except AuthConfigurationError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication is not configured",
+            ) from exc
+        if token is not None:
+            if smtp_host:
+                try:
+                    _send_password_reset_email(request.email, token)
+                except (OSError, smtplib.SMTPException, ValueError) as exc:
+                    logging.getLogger(__name__).exception(
+                        "Password reset email delivery failed"
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Password reset delivery is temporarily unavailable",
+                    ) from exc
+            else:
+                logging.getLogger(__name__).warning(
+                    "Local development password reset token: %s", token
+                )
+        return {"message": PASSWORD_RESET_SUCCESS_MESSAGE}
+
+    @app.post("/auth/reset-password")
+    def reset_password(request: ResetPasswordRequest) -> dict[str, str]:
+        try:
+            require_auth_service().reset_password(
+                request.token,
+                request.new_password,
+            )
+        except AuthConfigurationError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication is not configured",
+            ) from exc
+        except InvalidPasswordResetTokenError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid or expired reset token",
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"message": "Password updated"}
 
     @app.post("/auth/logout")
     def logout(user: Annotated[User, Depends(require_user)]) -> dict[str, str]:
@@ -860,33 +977,78 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
 
     @app.get("/indices/summary", response_model=IndicesSummaryResponse)
     def indices_summary(refresh: bool = False) -> IndicesSummaryResponse:
-        breadth: list[IndexBreadthResponse] = []
         indices: tuple[IndexName, ...] = ("EGX30", "EGX70", "EGX33", "EGX100")
-        for index in indices:
-            index_results = scan(index=index)
-            breadth.append(
-                IndexBreadthResponse(
-                    index=index,
-                    advancers=sum(
-                        result.direction == SignalDirection.BUY
-                        for result in index_results
-                    ),
-                    decliners=sum(
-                        result.direction == SignalDirection.SELL
-                        for result in index_results
-                    ),
-                    unchanged=sum(
-                        result.direction == SignalDirection.HOLD
-                        for result in index_results
-                    ),
-                    total=len(index_results),
-                )
-            )
         current_services: ApiServices = app.state.services
+        executor = ThreadPoolExecutor(
+            max_workers=len(indices) + 1,
+            thread_name_prefix="indices-summary",
+        )
+        index_futures: dict[Future[list[ScanResponse]], IndexName] = {
+            executor.submit(scan, index=index): index for index in indices
+        }
+        flows_future = executor.submit(current_services.flows_adapter.fetch)
+        futures: list[Future[Any]] = [*index_futures.keys(), flows_future]
+        done, pending = wait(futures, timeout=INDICES_SUMMARY_TIMEOUT_SECONDS)
+        breadth_by_index: dict[IndexName, IndexBreadthResponse] = {}
+        for future, index in index_futures.items():
+            if future not in done:
+                logging.getLogger(__name__).warning(
+                    "Index summary scan timed out for %s", index
+                )
+                continue
+            try:
+                index_results = future.result()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Index summary scan failed for %s", index
+                )
+                continue
+            breadth_by_index[index] = IndexBreadthResponse(
+                index=index,
+                advancers=sum(
+                    result.direction == SignalDirection.BUY
+                    for result in index_results
+                ),
+                decliners=sum(
+                    result.direction == SignalDirection.SELL
+                    for result in index_results
+                ),
+                unchanged=sum(
+                    result.direction == SignalDirection.HOLD
+                    for result in index_results
+                ),
+                total=len(index_results),
+            )
+        if flows_future in done:
+            try:
+                flows = flows_future.result()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "EGX investor flows summary failed"
+                )
+                flows = {
+                    "available": False,
+                    "message": EGXFlowsAdapter.UNAVAILABLE_MESSAGE,
+                }
+        else:
+            logging.getLogger(__name__).warning(
+                "EGX investor flows summary timed out"
+            )
+            flows = {
+                "available": False,
+                "message": EGXFlowsAdapter.UNAVAILABLE_MESSAGE,
+            }
+        for future in pending:
+            future.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
         return IndicesSummaryResponse(
             generated_at=datetime.now(CAIRO_TZ),
-            indices=breadth,
-            flows=current_services.flows_adapter.fetch(),
+            indices=[
+                breadth_by_index[index]
+                for index in indices
+                if index in breadth_by_index
+            ],
+            flows=flows,
         )
 
     @app.get("/candles", response_model=list[CandleResponse])

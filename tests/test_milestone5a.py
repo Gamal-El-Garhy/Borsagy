@@ -1,10 +1,14 @@
+import re
+import time
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
+import jwt
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect
 
+import src.api.main as api_module
 from src.adapters.data.egx_flows_adapter import EGXFlowsAdapter
 from src.adapters.data.egx_indices_adapter import EGXIndicesAdapter
 from src.adapters.data.excel_portfolio import ExcelPortfolioAdapter
@@ -198,6 +202,156 @@ def test_auth_allows_two_sessions_then_evicts_oldest_and_isolates_portfolios(
         assert client.post("/auth/logout", headers=second_headers).status_code == 200
         assert client.get("/auth/me", headers=second_headers).status_code == 401
         assert client.get("/auth/me", headers=third_headers).status_code == 200
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_password_reset_updates_password_revokes_sessions_and_rejects_bad_tokens(
+    monkeypatch,
+    caplog,
+):
+    secret = "unit-test-secret-key-at-least-32-bytes"
+    monkeypatch.setenv("JWT_SECRET_KEY", secret)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    services, _, _ = build_services()
+    client = TestClient(create_app(services))
+    try:
+        registered = client.post(
+            "/auth/register",
+            json={
+                "email": "reset@example.com",
+                "password": "original-password",
+                "full_name": "Reset User",
+            },
+        )
+        assert registered.status_code == 201
+        user_id = registered.json()["id"]
+        login = client.post(
+            "/auth/login",
+            json={
+                "email": "reset@example.com",
+                "password": "original-password",
+            },
+        )
+        old_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        forgot = client.post(
+            "/auth/forgot-password",
+            json={"email": "reset@example.com"},
+        )
+        assert forgot.status_code == 202
+        assert "token" not in forgot.text.casefold()
+        token_match = re.search(
+            r"Local development password reset token: (\S+)",
+            caplog.text,
+        )
+        assert token_match is not None
+        reset_token = token_match.group(1)
+
+        reset = client.post(
+            "/auth/reset-password",
+            json={
+                "token": reset_token,
+                "new_password": "updated-password",
+            },
+        )
+        assert reset.status_code == 200
+        assert client.get("/auth/me", headers=old_headers).status_code == 401
+        assert client.post(
+            "/auth/login",
+            json={
+                "email": "reset@example.com",
+                "password": "original-password",
+            },
+        ).status_code == 401
+        assert client.post(
+            "/auth/login",
+            json={
+                "email": "reset@example.com",
+                "password": "updated-password",
+            },
+        ).status_code == 200
+
+        now = datetime.now(UTC)
+        expired_token = jwt.encode(
+            {
+                "sub": str(user_id),
+                "purpose": "password_reset",
+                "iat": now - timedelta(minutes=16),
+                "exp": now - timedelta(minutes=1),
+            },
+            secret,
+            algorithm="HS256",
+        )
+        expired_response = client.post(
+            "/auth/reset-password",
+            json={
+                "token": expired_token,
+                "new_password": "another-password",
+            },
+        )
+        invalid_response = client.post(
+            "/auth/reset-password",
+            json={
+                "token": "not-a-valid-token",
+                "new_password": "another-password",
+            },
+        )
+        assert expired_response.status_code == 400
+        assert invalid_response.status_code == 400
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_forgot_password_sends_link_through_configured_smtp(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-at-least-32-bytes")
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "2525")
+    monkeypatch.setenv("SMTP_USERNAME", "")
+    monkeypatch.setenv("SMTP_PASSWORD", "")
+    monkeypatch.setenv("FRONTEND_BASE_URL", "https://borsagy.example.test")
+    services, _, _ = build_services()
+    client = TestClient(create_app(services))
+    sent_messages = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("smtp.example.test", 2525, 10)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def starttls(self):
+            return None
+
+        def send_message(self, message):
+            sent_messages.append(message)
+
+    monkeypatch.setattr(api_module.smtplib, "SMTP", FakeSMTP)
+    try:
+        assert client.post(
+            "/auth/register",
+            json={
+                "email": "mail-reset@example.com",
+                "password": "original-password",
+                "full_name": "Mail User",
+            },
+        ).status_code == 201
+        response = client.post(
+            "/auth/forgot-password",
+            json={"email": "mail-reset@example.com"},
+        )
+        assert response.status_code == 202
+        assert "reset_token" not in response.text
+        assert len(sent_messages) == 1
+        assert "https://borsagy.example.test/login?reset_token=" in (
+            sent_messages[0].get_content()
+        )
     finally:
         services.repository.close()  # type: ignore[attr-defined]
 
@@ -511,5 +665,101 @@ def test_indices_summary_and_chart_data_are_ttl_cached():
         calls_after_chart = provider.calls
         assert client.get("/chart-data", params={"ticker": "TMGH.CA"}).status_code == 200
         assert provider.calls == calls_after_chart
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_ttl_cache_is_isolated_between_authenticated_users(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-at-least-32-bytes")
+    services, provider, _ = build_services()
+    client = TestClient(create_app(services))
+
+    def register_and_login(email: str) -> dict[str, str]:
+        registered = client.post(
+            "/auth/register",
+            json={
+                "email": email,
+                "password": "cache-isolation-password",
+                "full_name": "Cache Test",
+            },
+        )
+        assert registered.status_code == 201
+        login = client.post(
+            "/auth/login",
+            json={"email": email, "password": "cache-isolation-password"},
+        )
+        assert login.status_code == 200
+        return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    try:
+        user_a_headers = register_and_login("cache-a@example.com")
+        user_b_headers = register_and_login("cache-b@example.com")
+
+        user_a_response = client.get("/indices/summary", headers=user_a_headers)
+        assert user_a_response.status_code == 200
+        calls_after_user_a = provider.calls
+        assert calls_after_user_a > 0
+
+        user_b_response = client.get("/indices/summary", headers=user_b_headers)
+        assert user_b_response.status_code == 200
+        calls_after_user_b = provider.calls
+        assert calls_after_user_b > calls_after_user_a
+
+        assert client.get("/indices/summary", headers=user_a_headers).json() == (
+            user_a_response.json()
+        )
+        assert client.get("/indices/summary", headers=user_b_headers).json() == (
+            user_b_response.json()
+        )
+        assert provider.calls == calls_after_user_b
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_indices_summary_returns_available_breadth_when_one_scan_fails():
+    services, _, _ = build_services()
+    client = TestClient(create_app(services))
+    original_fetch = services.indices_adapter.fetch
+
+    def fail_egx70(index: str) -> tuple[str, ...]:
+        if index == "EGX70":
+            raise RuntimeError("constituent source unavailable")
+        return original_fetch(index)
+
+    services.indices_adapter.fetch = fail_egx70  # type: ignore[method-assign]
+    try:
+        response = client.get("/indices/summary?refresh=true")
+        assert response.status_code == 200
+        available = {row["index"] for row in response.json()["indices"]}
+        assert available == {"EGX30", "EGX33", "EGX100"}
+        assert response.json()["flows"]["available"] is True
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_indices_summary_bounds_slow_constituent_provider(monkeypatch):
+    services, _, _ = build_services()
+    client = TestClient(create_app(services))
+    monkeypatch.setattr(api_module, "INDICES_SUMMARY_TIMEOUT_SECONDS", 0.5)
+    original_news_fetch = services.news_provider.fetch
+
+    def include_slow_stock(index: str) -> tuple[str, ...]:
+        return ("SLOW.CA",) if index == "EGX70" else ()
+
+    def slow_news_fetch(topics, as_of):
+        if "SLOW.CA" in topics:
+            time.sleep(1)
+        return original_news_fetch(topics, as_of)
+
+    services.indices_adapter.fetch = include_slow_stock  # type: ignore[method-assign]
+    services.news_provider.fetch = slow_news_fetch  # type: ignore[method-assign]
+    try:
+        started = time.monotonic()
+        response = client.get("/indices/summary?refresh=true")
+        elapsed = time.monotonic() - started
+        assert response.status_code == 200
+        assert elapsed < 1
+        assert "EGX30" in {row["index"] for row in response.json()["indices"]}
+        assert "EGX70" not in {row["index"] for row in response.json()["indices"]}
     finally:
         services.repository.close()  # type: ignore[attr-defined]

@@ -7,6 +7,7 @@ import { TEXT, categoryLabel } from "@/lib/i18n";
 import { useAppSettings } from "@/components/providers";
 import type { ChartData, FlowValue, IndexSummary, Stock } from "@/lib/types";
 import { MarketChart } from "./market-charts";
+import { StockSearchInput } from "./StockSearchInput";
 import { Notice, PageTitle, formatMoney, formatNumber } from "./ui";
 
 const indexLabels: Record<string, { en: string; ar: string }> = {
@@ -73,29 +74,24 @@ export default function ProChartsPage() {
   const [ticker, setTicker] = useState("TMGH.CA");
   const [chartData, setChartData] = useState<ChartData | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(true);
+  const [loadingStocks, setLoadingStocks] = useState(true);
   const [loadingChart, setLoadingChart] = useState(true);
-  const [error, setError] = useState(false);
+  const [summaryError, setSummaryError] = useState(false);
+  const [stocksError, setStocksError] = useState(false);
+  const [chartError, setChartError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     let active = true;
     const refresh = refreshCount ? "?refresh=true" : "";
-    void Promise.all([
-      apiFetch<IndexSummary>(`/indices/summary${refresh}`),
-      apiFetch<Stock[]>("/stocks?index=EGX100"),
-    ])
-      .then(([indexData, stockData]) => {
+    void apiFetch<IndexSummary>(`/indices/summary${refresh}`)
+      .then((indexData) => {
         if (!active) return;
         setSummary(indexData);
-        setStocks(stockData);
-        if (stockData.length) {
-          setTicker((current) =>
-            stockData.some((stock) => stock.ticker === current) ? current : stockData[0].ticker,
-          );
-        }
-        setError(false);
+        setSummaryError(false);
       })
       .catch(() => {
-        if (active) setError(true);
+        if (active) setSummaryError(true);
       })
       .finally(() => {
         if (active) setLoadingSummary(false);
@@ -103,7 +99,34 @@ export default function ProChartsPage() {
     return () => {
       active = false;
     };
-  }, [refreshCount]);
+  }, [refreshCount, retryCount]);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = refreshCount ? "&refresh=true" : "";
+    void apiFetch<Stock[]>(`/stocks?index=EGX100${refresh}`)
+      .then((stockData) => {
+        if (!active) return;
+        setStocks(stockData);
+        setStocksError(false);
+        if (stockData.length) {
+          setTicker((current) =>
+            stockData.some((stock) => stock.ticker === current) ? current : stockData[0].ticker,
+          );
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setStocksError(true);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingStocks(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshCount, retryCount]);
 
   useEffect(() => {
     let active = true;
@@ -111,10 +134,13 @@ export default function ProChartsPage() {
     if (refreshCount) params.set("refresh", "true");
     void apiFetch<ChartData>(`/chart-data?${params}`)
       .then((data) => {
-        if (active) setChartData(data);
+        if (active) {
+          setChartData(data);
+          setChartError(false);
+        }
       })
       .catch(() => {
-        if (active) setError(true);
+        if (active) setChartError(true);
       })
       .finally(() => {
         if (active) setLoadingChart(false);
@@ -122,13 +148,24 @@ export default function ProChartsPage() {
     return () => {
       active = false;
     };
-  }, [refreshCount, ticker]);
+  }, [refreshCount, retryCount, ticker]);
 
   const flows = summary?.flows;
   const investorTypes = flows?.investor_types;
   const nationalities = flows?.nationality;
   const hasFlowRows =
     Object.keys(investorTypes ?? {}).length + Object.keys(nationalities ?? {}).length > 0;
+  const hasLoadError = summaryError || stocksError || chartError;
+
+  function retryFailedLoads() {
+    setSummaryError(false);
+    setStocksError(false);
+    setChartError(false);
+    setLoadingSummary(summary === null);
+    setLoadingStocks(stocks.length === 0);
+    setLoadingChart(chartData === null);
+    setRetryCount((count) => count + 1);
+  }
 
   return (
     <div>
@@ -137,8 +174,35 @@ export default function ProChartsPage() {
         description={t.chartDescription}
         eyebrow={t.analystMode}
       />
-      {error ? <div className="mb-5"><Notice>{t.error}</Notice></div> : null}
+      {hasLoadError ? (
+        <div
+          role="alert"
+          className="surface-card mb-5 flex flex-wrap items-center justify-between gap-3 border-rose-500/30 bg-rose-500/5 p-4"
+        >
+          <p className="text-sm text-rose-700 dark:text-rose-300">{t.error}</p>
+          <button
+            type="button"
+            onClick={retryFailedLoads}
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#059669] px-4 text-sm font-semibold text-white transition hover:bg-[#047857]"
+          >
+            {t.retry}
+          </button>
+        </div>
+      ) : null}
 
+      <section className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <h2 className="text-lg font-bold text-[var(--text-primary)]">{t.priceVolume}</h2>
+        <div className="w-full min-w-56 sm:w-80">
+          <StockSearchInput
+            stocks={stocks}
+            value={ticker}
+            onChange={setTicker}
+            language={language}
+            label={t.chooseTicker}
+            disabled={loadingStocks || !stocks.length}
+          />
+        </div>
+      </section>
       <section className="mb-6">
         <h2 className="mb-4 text-lg font-bold text-[var(--text-primary)]">{t.marketBreadth}</h2>
         {loadingSummary ? (
@@ -206,26 +270,6 @@ export default function ProChartsPage() {
             </div>
           </div>
         )}
-      </section>
-
-      <section className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <h2 className="text-lg font-bold text-[var(--text-primary)]">{t.priceVolume}</h2>
-        <label className="block min-w-56">
-          <span className="mb-2 block text-sm font-semibold text-[var(--text-secondary)]">
-            {t.chooseTicker}
-          </span>
-          <select
-            className="field-control"
-            value={ticker}
-            onChange={(event) => setTicker(event.target.value)}
-          >
-            {stocks.map((stock) => (
-              <option key={stock.ticker} value={stock.ticker}>
-                {language === "ar" ? stock.name_ar : stock.name_en} · {stock.ticker}
-              </option>
-            ))}
-          </select>
-        </label>
       </section>
 
       {loadingChart && !chartData ? (

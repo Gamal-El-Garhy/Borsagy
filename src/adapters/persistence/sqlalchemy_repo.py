@@ -326,6 +326,19 @@ class SqlAlchemyRepository(
             row.active_sessions = json.dumps(active_sessions, separators=(",", ":"))
             row.active_session_id = active_sessions[-1] if active_sessions else None
 
+    def update_password_and_clear_sessions(
+        self,
+        user_id: int,
+        password_hash: str,
+    ) -> None:
+        with self.session_factory.begin() as session:
+            row = session.get(UserRow, user_id)
+            if row is None:
+                raise KeyError(f"Unknown user id: {user_id}")
+            row.password_hash = password_hash
+            row.active_sessions = "[]"
+            row.active_session_id = None
+
     def get_starred_stocks(self, user_id: int) -> Sequence[StarredStock]:
         with self.session_factory() as session:
             rows = session.scalars(

@@ -62,6 +62,18 @@ select {
   font: inherit;
 }
 
+select,
+select option {
+  background-color: #ffffff;
+  color: #18181b;
+}
+
+html.dark select,
+html.dark select option {
+  background-color: #111114;
+  color: #f4f4f5;
+}
+
 button,
 a,
 input,

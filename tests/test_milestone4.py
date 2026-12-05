@@ -130,6 +130,13 @@ def test_stock_meta_has_bilingual_names_for_entire_catalog():
     stocks = filter_stocks("EGX100")
     assert len(stocks) >= 45
     assert all(stock.name_ar and stock.name_en for stock in stocks)
+    names = {stock.ticker: (stock.name_ar, stock.name_en) for stock in stocks}
+    assert names["BIOC.CA"] == ("جلاكسو سميثكلاين", "GlaxoSmithKline Egypt")
+    assert names["ATQA.CA"] == (
+        "مصر الوطنية للصلب - عتاقة",
+        "Misr National Steel - Ataqa",
+    )
+    assert names["CRST.CA"] == ("كريست مارك للمقاولات", "Creast Mark Contracting")
     dynamic = get_stock_meta("NEWT")
     assert dynamic.ticker == "NEWT.CA"
     assert dynamic.name_ar == dynamic.name_en == "NEWT.CA"

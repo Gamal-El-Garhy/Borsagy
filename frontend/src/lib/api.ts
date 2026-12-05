@@ -8,6 +8,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly detail?: unknown,
   ) {
     super(message);
     this.name = "ApiError";
@@ -35,13 +36,14 @@ function handleUnauthorized(): void {
   clearAuthToken();
   if (redirectingAfterUnauthorized) return;
   redirectingAfterUnauthorized = true;
-  window.alert("تم تسجيل الدخول من جهاز ثالث / Max 2 devices reached");
   if (window.location.pathname === "/login") {
+    window.dispatchEvent(new Event("borsagy:session-invalidated"));
     window.setTimeout(() => {
       redirectingAfterUnauthorized = false;
     }, 1000);
     return;
   }
+  window.alert("تم تسجيل الدخول من جهاز ثالث / Max 2 devices reached");
   window.dispatchEvent(new Event("borsagy:unauthorized"));
 }
 
@@ -65,8 +67,31 @@ async function checkedResponse(path: string, init: RequestInit): Promise<Respons
     headers: requestHeaders(init),
     cache: "no-store",
   });
-  if (response.status === 401) handleUnauthorized();
+  if (
+    response.status === 401 &&
+    path !== "/auth/login" &&
+    path !== "/auth/register"
+  ) {
+    handleUnauthorized();
+  }
   return response;
+}
+
+function formatDetail(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return null;
+  const messages = detail.flatMap((item) => {
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      "msg" in item &&
+      typeof item.msg === "string"
+    ) {
+      return [item.msg];
+    }
+    return [];
+  });
+  return messages.length ? messages.join("; ") : null;
 }
 
 export async function apiFetch<T>(
@@ -75,21 +100,24 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const response = await checkedResponse(path, init);
   if (!response.ok) {
-    let detail = `API request failed (${response.status})`;
+    let detailValue: unknown;
     try {
       const body: unknown = await response.json();
       if (
         typeof body === "object" &&
         body !== null &&
-        "detail" in body &&
-        typeof body.detail === "string"
+        "detail" in body
       ) {
-        detail = body.detail;
+        detailValue = body.detail;
       }
     } catch {
-      // Keep the useful status-based message for non-JSON responses.
+      detailValue = undefined;
     }
-    throw new ApiError(detail, response.status);
+    throw new ApiError(
+      formatDetail(detailValue) ?? `API request failed (${response.status})`,
+      response.status,
+      detailValue,
+    );
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;

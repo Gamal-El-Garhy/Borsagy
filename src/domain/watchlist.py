@@ -5,7 +5,7 @@ from .models import ShariahStatus, StockMeta
 COMPANY_NAMES_EN: dict[str, str] = {
     "ABUK.CA": "Abu Qir Fertilizers and Chemical Industries",
     "COMI.CA": "Commercial International Bank",
-    "CRST.CA": "Arab Ceramic (Ceramica Remas)",
+    "CRST.CA": "Creast Mark Contracting",
     "TMGH.CA": "Talaat Moustafa Group Holding",
     "ETEL.CA": "Telecom Egypt",
     "EGAL.CA": "Egypt Aluminum",
@@ -34,7 +34,7 @@ COMPANY_NAMES_EN: dict[str, str] = {
     "RAYA.CA": "Raya Holding for Financial Investments",
     "MCQE.CA": "Misr Cement Qena",
     "VLMR.CA": "Valmore Holding",
-    "ATQA.CA": "Atqa Company",
+    "ATQA.CA": "Misr National Steel - Ataqa",
     "ARCC.CA": "Arabian Cement Company",
     "EGAS.CA": "Egyptian Natural Gas Company",
     "ETRS.CA": "Egyptian Transport and Commercial Services",
@@ -49,13 +49,13 @@ COMPANY_NAMES_EN: dict[str, str] = {
     "ORWE.CA": "Oriental Weavers",
     "RACC.CA": "Raya Contact Center",
     "SAUD.CA": "Saudi Egyptian Investment and Finance",
-    "BIOC.CA": "Cairo Pharmaceuticals and Chemical Industries",
+    "BIOC.CA": "GlaxoSmithKline Egypt",
 }
 
 COMPANY_NAMES_AR: dict[str, str] = {
     "ABUK.CA": "أبو قير للأسمدة والصناعات الكيماوية",
     "COMI.CA": "البنك التجاري الدولي",
-    "CRST.CA": "العربية للخزف (سيراميكا ريماس)",
+    "CRST.CA": "كريست مارك للمقاولات",
     "TMGH.CA": "مجموعة طلعت مصطفى القابضة",
     "ETEL.CA": "المصرية للاتصالات",
     "EGAL.CA": "مصر للألومنيوم",
@@ -84,7 +84,7 @@ COMPANY_NAMES_AR: dict[str, str] = {
     "RAYA.CA": "راية القابضة للاستثمارات المالية",
     "MCQE.CA": "مصر للأسمنت - قنا",
     "VLMR.CA": "فاليوور القابضة",
-    "ATQA.CA": "أطلس للاستثمار والصناعات الغذائية",
+    "ATQA.CA": "مصر الوطنية للصلب - عتاقة",
     "ARCC.CA": "الشركة العربية للأسمنت",
     "EGAS.CA": "الشركة المصرية للغاز الطبيعي",
     "ETRS.CA": "المصرية لخدمات النقل والتجارة",
@@ -99,7 +99,7 @@ COMPANY_NAMES_AR: dict[str, str] = {
     "ORWE.CA": "العربية لحليج الأقطان",
     "RACC.CA": "راية لخدمات مراكز الاتصالات",
     "SAUD.CA": "السعودية المصرية للاستثمار والتمويل",
-    "BIOC.CA": "القاهرة للأدوية والصناعات الكيماوية",
+    "BIOC.CA": "جلاكسو سميثكلاين",
 }
 
 STARTER_STOCKS: tuple[StockMeta, ...] = (

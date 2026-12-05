@@ -12,6 +12,7 @@ import { apiFetch } from "@/lib/api";
 import { TEXT, sectorLabel } from "@/lib/i18n";
 import { useAppSettings } from "@/components/providers";
 import type { IndexCode, PaperTrade, Portfolio, Stock } from "@/lib/types";
+import { StockSearchInput } from "./StockSearchInput";
 import { Metric, Notice, PageTitle, formatMoney, formatPercent } from "./ui";
 
 const indexes: IndexCode[] = ["EGX30", "EGX70", "EGX33", "EGX100"];
@@ -261,21 +262,14 @@ export default function PortfolioPage() {
 
         <form onSubmit={addPosition} className="surface-card h-fit space-y-4 p-5">
           <h2 className="text-lg font-bold text-[var(--text-primary)]">{t.addPosition}</h2>
-          <label className="block">
-            <span className="mb-2 block text-sm font-semibold text-[var(--text-secondary)]">{t.company}</span>
-            <select
-              className="field-control"
-              value={ticker}
-              onChange={(event) => setTicker(event.target.value)}
-              disabled={!stocks.length}
-            >
-              {stocks.map((stock) => (
-                <option key={stock.ticker} value={stock.ticker}>
-                  {language === "ar" ? stock.name_ar : stock.name_en} · {stock.ticker}
-                </option>
-              ))}
-            </select>
-          </label>
+          <StockSearchInput
+            stocks={stocks}
+            value={ticker}
+            onChange={setTicker}
+            language={language}
+            label={t.company}
+            disabled={!stocks.length}
+          />
           <label className="block">
             <span className="mb-2 block text-sm font-semibold text-[var(--text-secondary)]">
               {t.entryPrice} ({t.egp})
@@ -305,7 +299,7 @@ export default function PortfolioPage() {
           <button
             type="submit"
             disabled={submitting || !stocks.length}
-            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 font-bold text-white transition hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
+            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#059669] px-4 font-semibold text-white transition hover:bg-[#047857] disabled:cursor-wait disabled:opacity-60"
           >
             {submitting ? <LoaderCircle className="animate-spin" size={17} /> : <Plus size={17} />}
             {t.add}

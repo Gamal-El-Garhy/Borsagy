@@ -30,6 +30,10 @@ class DuplicateEmailError(AuthenticationError):
     """Raised when registration uses an email already in the repository."""
 
 
+class InvalidPasswordResetTokenError(AuthenticationError):
+    """Raised when a password reset token is invalid, expired, or misused."""
+
+
 class AuthConfigurationError(RuntimeError):
     """Raised when JWT signing is attempted without a configured secret."""
 
@@ -37,6 +41,7 @@ class AuthConfigurationError(RuntimeError):
 class AuthService:
     MAX_ACTIVE_SESSIONS = 2
     TOKEN_LIFETIME = timedelta(hours=12)
+    PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=15)
     EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
     def __init__(
@@ -169,6 +174,59 @@ class AuthService:
             if session_id != user.current_session_id
         )
         self.repository.set_active_sessions(user.id, remaining_sessions)
+
+    def create_password_reset_token(self, email: str) -> str | None:
+        secret_key = self._secret_key()
+        user = self.repository.get_user_by_email(email.strip().casefold())
+        if user is None or user.id is None:
+            return None
+        now = datetime.now(UTC)
+        return jwt.encode(
+            {
+                "sub": str(user.id),
+                "purpose": "password_reset",
+                "iat": now,
+                "exp": now + self.PASSWORD_RESET_TOKEN_LIFETIME,
+            },
+            secret_key,
+            algorithm="HS256",
+        )
+
+    def reset_password(self, token: str, new_password: str) -> None:
+        password_bytes = new_password.encode("utf-8")
+        if not 8 <= len(password_bytes) <= 72:
+            raise ValueError("Password must contain 8 to 72 UTF-8 bytes")
+        try:
+            claims = jwt.decode(
+                token,
+                self._secret_key(),
+                algorithms=["HS256"],
+                options={
+                    "require": ["sub", "purpose", "iat", "exp"],
+                },
+            )
+            if claims["purpose"] != "password_reset":
+                raise InvalidPasswordResetTokenError(
+                    "Invalid or expired reset token"
+                )
+            user_id = int(claims["sub"])
+        except InvalidPasswordResetTokenError:
+            raise
+        except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
+            raise InvalidPasswordResetTokenError(
+                "Invalid or expired reset token"
+            ) from exc
+
+        password_hash = bcrypt.hashpw(password_bytes, bcrypt.gensalt()).decode("ascii")
+        try:
+            self.repository.update_password_and_clear_sessions(
+                user_id,
+                password_hash,
+            )
+        except KeyError as exc:
+            raise InvalidPasswordResetTokenError(
+                "Invalid or expired reset token"
+            ) from exc
 
     @staticmethod
     def _password_matches(password: bytes, stored_hash: str) -> bool:

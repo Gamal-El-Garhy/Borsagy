@@ -6,6 +6,7 @@ import { apiFetch } from "@/lib/api";
 import { TEXT, exitLabel } from "@/lib/i18n";
 import { useAppSettings } from "@/components/providers";
 import type { Backtest, BacktestTrade, Stock } from "@/lib/types";
+import { StockSearchInput } from "./StockSearchInput";
 import {
   Metric,
   Notice,
@@ -207,21 +208,14 @@ export default function BacktestPage() {
 
       <form onSubmit={runBacktest} className="surface-card mb-6 space-y-5 p-5 sm:p-6">
         <div className="grid gap-4 md:grid-cols-[minmax(220px,0.6fr)_minmax(0,1.4fr)]">
-          <label className="block">
-            <span className="mb-2 block text-sm font-semibold text-[var(--text-secondary)]">{t.chooseTicker}</span>
-            <select
-              className="field-control"
-              value={ticker}
-              disabled={loadingStocks}
-              onChange={(event) => setTicker(event.target.value)}
-            >
-              {stocks.map((stock) => (
-                <option key={stock.ticker} value={stock.ticker}>
-                  {language === "ar" ? stock.name_ar : stock.name_en} · {stock.ticker}
-                </option>
-              ))}
-            </select>
-          </label>
+          <StockSearchInput
+            stocks={stocks}
+            value={ticker}
+            onChange={setTicker}
+            language={language}
+            label={t.chooseTicker}
+            disabled={loadingStocks}
+          />
           <div>
             <p className="mb-2 text-sm font-semibold text-[var(--text-secondary)]">{t.dateRange}</p>
             <div className="flex flex-wrap gap-2">
@@ -231,9 +225,9 @@ export default function BacktestPage() {
                   key={value}
                   aria-pressed={preset === value}
                   onClick={() => choosePreset(value)}
-                  className={`min-h-10 rounded-xl px-4 text-sm font-bold transition ${
+                  className={`min-h-10 rounded-xl px-4 text-sm font-semibold transition ${
                     preset === value
-                      ? "bg-emerald-500 text-white"
+                      ? "bg-[#059669] text-white hover:bg-[#047857]"
                       : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:border-emerald-500/50"
                   }`}
                 >
@@ -275,7 +269,7 @@ export default function BacktestPage() {
           <button
             type="submit"
             disabled={running || loadingStocks}
-            className="inline-flex min-h-[2.85rem] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-bold text-white transition hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
+            className="inline-flex min-h-[2.85rem] items-center justify-center gap-2 rounded-xl bg-[#059669] px-5 text-sm font-semibold text-white transition hover:bg-[#047857] disabled:cursor-wait disabled:opacity-60"
           >
             {running ? <LoaderCircle size={17} className="animate-spin" /> : <Play size={16} />}
             {t.runBacktest}

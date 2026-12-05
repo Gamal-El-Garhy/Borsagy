@@ -212,7 +212,7 @@ export default function ExcelPage() {
             type="button"
             disabled={exporting}
             onClick={() => void exportFile("xlsx")}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-bold text-white transition hover:bg-emerald-600 disabled:opacity-60"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#059669] px-4 text-sm font-semibold text-white transition hover:bg-[#047857] disabled:opacity-60"
           >
             {exporting ? <LoaderCircle size={16} className="animate-spin" /> : <Download size={16} />}
             {t.exportXlsx}

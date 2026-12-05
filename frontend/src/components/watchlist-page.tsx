@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   Sparkles,
   Star,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "@/lib/api";
@@ -25,6 +26,7 @@ import type {
   Stock,
 } from "@/lib/types";
 import { MarketChart } from "./market-charts";
+import { StockSearchInput } from "./StockSearchInput";
 import { Metric, Notice, PageTitle, formatMoney, formatPercent } from "./ui";
 
 const indexes: { value: IndexCode; label: "egx30" | "egx70" | "egx33" | "egx100" }[] = [
@@ -41,10 +43,9 @@ export default function WatchlistPage() {
   const [stockIndices, setStockIndices] = useState<Record<string, IndexCode[]>>({});
   const [starred, setStarred] = useState<StarredStock[]>([]);
   const [starScans, setStarScans] = useState<StarredScanRow[]>([]);
-  const [index, setIndex] = useState<IndexCode>("EGX100");
-  const [shariahOnly, setShariahOnly] = useState(false);
+  const [index, setIndex] = useState<IndexCode | "ALL">("ALL");
   const [query, setQuery] = useState("");
-  const [ticker, setTicker] = useState("TMGH.CA");
+  const [ticker, setTicker] = useState("");
   const [entryPrice, setEntryPrice] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [marketSnapshot, setMarketSnapshot] = useState<{
@@ -74,7 +75,7 @@ export default function WatchlistPage() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState(false);
   const memberships = stockIndices[ticker] ?? [];
-  const scanIndex = memberships.includes(index)
+  const scanIndex = index !== "ALL" && memberships.includes(index)
     ? index
     : memberships[0] ?? "EGX100";
   const snapshotMatches =
@@ -84,7 +85,7 @@ export default function WatchlistPage() {
   const marketEntry = snapshotMatches ? marketSnapshot.entry : null;
   const chartData = snapshotMatches ? marketSnapshot.chart : null;
   const loadingMarketEntry =
-    !snapshotMatches || marketSnapshot.status === "loading";
+    Boolean(ticker) && (!snapshotMatches || marketSnapshot.status === "loading");
 
   useEffect(() => {
     let active = true;
@@ -121,7 +122,7 @@ export default function WatchlistPage() {
   }, [refreshCount]);
 
   useEffect(() => {
-    if (loadingStocks) return;
+    if (loadingStocks || !ticker) return;
     let active = true;
     const scanQuery = new URLSearchParams({ index: scanIndex });
     const chartQuery = new URLSearchParams({ ticker, levels: "nearest" });
@@ -187,8 +188,12 @@ export default function WatchlistPage() {
   const visibleStocks = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return stocks
-      .filter((stock) => stockIndices[stock.ticker]?.includes(index))
-      .filter((stock) => !shariahOnly || stock.shariah_status === "EGX33_VERIFIED")
+      .filter(
+        (stock) =>
+          Boolean(needle) ||
+          index === "ALL" ||
+          stockIndices[stock.ticker]?.includes(index),
+      )
       .filter(
         (stock) =>
           !needle ||
@@ -197,7 +202,7 @@ export default function WatchlistPage() {
           stock.name_en.toLocaleLowerCase().includes(needle),
       )
       .slice(0, 40);
-  }, [index, query, shariahOnly, stockIndices, stocks]);
+  }, [index, query, stockIndices, stocks]);
   const selectedStock = stocks.find((stock) => stock.ticker === ticker);
 
   async function reloadStars() {
@@ -359,47 +364,57 @@ export default function WatchlistPage() {
           <div>
             <h2 className="text-lg font-bold text-[var(--text-primary)]">{t.searchStocks}</h2>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex min-h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text-secondary)]">
-              <span>{t.index}</span>
-              <select
-                className="max-w-36 bg-transparent font-semibold text-[var(--text-primary)] outline-none"
-                value={index}
-                onChange={(event) => setIndex(event.target.value as IndexCode)}
-                aria-label={t.index}
-              >
-                {indexes.map((item) => (
-                  <option key={item.value} value={item.value}>
-                    {t[item.label]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-medium text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                className="size-4 accent-emerald-500"
-                checked={shariahOnly}
-                onChange={(event) => setShariahOnly(event.target.checked)}
-              />
-              {t.shariahOnly}
-            </label>
-          </div>
         </div>
-        <label className="relative mb-4 block">
+        <div className="mb-4 flex flex-wrap gap-2" aria-label={t.index}>
+          {[
+            { value: "ALL" as const, label: t.allIndexes },
+            ...indexes.map((item) => ({
+              value: item.value,
+              label: item.value === "EGX33" ? t.egx33Shariah : item.value.replace("EGX", "EGX "),
+            })),
+          ].map((item) => (
+            <button
+              type="button"
+              key={item.value}
+              aria-pressed={index === item.value}
+              onClick={() => {
+                setIndex(item.value);
+                setQuery("");
+              }}
+              className={`min-h-10 rounded-full px-4 text-sm font-semibold transition ${
+                index === item.value
+                  ? "bg-[#059669] text-white hover:bg-[#047857]"
+                  : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:border-emerald-500/50"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div className="relative mb-4">
           <Search
             aria-hidden="true"
             className="absolute start-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
             size={18}
           />
           <input
-            className="field-control ps-11 pe-4 py-2.5"
+            className={`field-control ps-11 py-2.5 ${query ? "pe-11" : "pe-4"}`}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t.searchStocks}
             aria-label={t.searchStocks}
           />
-        </label>
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label={t.clearSearch}
+              className="absolute end-3.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
 
         {loadingStocks ? (
           <div className="surface-card flex min-h-24 items-center justify-center text-sm text-[var(--text-secondary)]">
@@ -528,7 +543,13 @@ export default function WatchlistPage() {
       <section id="advisor-panel" className="scroll-mt-36">
         <PageTitle title={t.adviceTitle} description={t.adviceDescription} />
         <div className="space-y-5">
-          <article className="surface-card min-w-0 p-5 sm:p-6">
+          {!ticker ? (
+            <div className="surface-card p-5 text-sm leading-relaxed text-[var(--text-secondary)] sm:p-6">
+              {t.noStockSelected}
+            </div>
+          ) : (
+          <>
+            <article className="surface-card min-w-0 p-5 sm:p-6">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
@@ -677,28 +698,20 @@ export default function WatchlistPage() {
             </p>
             {holdingSectionOpen ? (
               <form onSubmit={getAdvice} className="mt-5 space-y-4">
-                <label className="block">
-                  <span className="mb-2 block text-sm font-semibold text-[var(--text-secondary)]">
-                    {t.company}
-                  </span>
-                  <select
-                    className="field-control"
-                    value={ticker}
-                    onChange={(event) => {
-                      setTicker(event.target.value);
-                      setEntryPrice("");
-                      setAdvice(null);
-                      setChartOpen(false);
-                      setSaved(false);
-                    }}
-                  >
-                    {stocks.map((stock) => (
-                      <option key={stock.ticker} value={stock.ticker}>
-                        {nameFor(stock)} · {stock.ticker}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <StockSearchInput
+                  stocks={stocks}
+                  value={ticker}
+                  language={language}
+                  label={t.company}
+                  disabled={loadingStocks}
+                  onChange={(selectedTicker) => {
+                    setTicker(selectedTicker);
+                    setEntryPrice("");
+                    setAdvice(null);
+                    setChartOpen(false);
+                    setSaved(false);
+                  }}
+                />
                 <div className="grid gap-4 sm:grid-cols-2 sm:gap-5">
                   <label className="block">
                     <span className="mb-2 block text-sm font-semibold text-[var(--text-secondary)]">
@@ -732,7 +745,7 @@ export default function WatchlistPage() {
                 <button
                   type="submit"
                   disabled={loadingAdvice || loadingStocks}
-                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 font-bold text-white transition hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
+                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#059669] px-4 font-semibold text-white transition hover:bg-[#047857] disabled:cursor-wait disabled:opacity-60"
                 >
                   {loadingAdvice ? (
                     <LoaderCircle className="animate-spin" size={18} />
@@ -807,7 +820,7 @@ export default function WatchlistPage() {
                   type="button"
                   onClick={() => void savePosition()}
                   disabled={saving}
-                  className="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 font-bold text-white transition hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
+                  className="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#059669] px-4 font-semibold text-white transition hover:bg-[#047857] disabled:cursor-wait disabled:opacity-60"
                 >
                   {saving ? (
                     <LoaderCircle size={18} className="animate-spin" />
@@ -819,7 +832,9 @@ export default function WatchlistPage() {
                 {saved ? <div className="mt-4"><Notice tone="success">{t.positionSaved}</Notice></div> : null}
               </article>
             ) : null}
-          </section>
+            </section>
+          </>
+          )}
         </div>
       </section>
     </div>

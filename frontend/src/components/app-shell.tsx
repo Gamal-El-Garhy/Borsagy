@@ -180,7 +180,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 onClick={() => chooseMode("investor")}
                 className={`min-h-9 rounded-lg px-3 text-xs font-semibold transition sm:text-sm ${
                   activeMode === "investor"
-                    ? "bg-emerald-500 text-white"
+                    ? "bg-[#059669] text-white hover:bg-[#047857]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
                 }`}
               >
@@ -192,7 +192,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 onClick={() => chooseMode("analyst")}
                 className={`min-h-9 rounded-lg px-3 text-xs font-semibold transition sm:text-sm ${
                   activeMode === "analyst"
-                    ? "bg-emerald-500 text-white"
+                    ? "bg-[#059669] text-white hover:bg-[#047857]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
                 }`}
               >
@@ -250,7 +250,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={refreshNow}
-              className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-white transition hover:bg-emerald-600"
+              className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-[#059669] px-3 text-xs font-semibold text-white transition hover:bg-[#047857]"
             >
               <RefreshCw size={14} />
               <span className="hidden sm:inline">{t.refresh}</span>

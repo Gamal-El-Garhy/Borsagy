@@ -19,27 +19,10 @@ export function BorsagyLogo({
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
       >
-        <rect x="1" y="1" width="46" height="46" rx="15" fill="#10B981" />
-        <path
-          d="M14 31V21M14 21H20V31H14ZM24 27V16M24 16H30V27H24Z"
-          stroke="white"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M10 35H18L22 29L27 32L32 20L38 23"
-          stroke="white"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M34 19L38.5 22.5L37 16.8"
-          stroke="white"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        <rect x="1" y="1" width="46" height="46" rx="14" fill="#059669" />
+        <rect x="10" y="27" width="6" height="10" rx="3" fill="white" />
+        <rect x="21" y="20" width="6" height="17" rx="3" fill="white" />
+        <rect x="32" y="12" width="6" height="25" rx="3" fill="white" />
       </svg>
       <span className="truncate text-lg font-bold tracking-tight text-[var(--text-primary)]">
         {language === "ar" ? "بورصجي" : "Borsagy"}

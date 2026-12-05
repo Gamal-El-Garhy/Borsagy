@@ -119,6 +119,14 @@ class IUserRepository(ABC):
     ) -> None:
         """Replace the user's active login sessions."""
 
+    @abstractmethod
+    def update_password_and_clear_sessions(
+        self,
+        user_id: int,
+        password_hash: str,
+    ) -> None:
+        """Replace a password hash and revoke all active sessions atomically."""
+
 
 class IStarredRepository(ABC):
     @abstractmethod
