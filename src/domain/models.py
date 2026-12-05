@@ -121,6 +121,8 @@ class User:
     role: str = "user"
     id: int | None = None
     active_session_id: str | None = None
+    active_sessions: tuple[str, ...] = ()
+    current_session_id: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 

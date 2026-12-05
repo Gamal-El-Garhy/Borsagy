@@ -23,7 +23,7 @@ class InvalidAccessTokenError(AuthenticationError):
 
 
 class SessionInvalidatedError(InvalidAccessTokenError):
-    """Raised when a newer login replaced the token's active session."""
+    """Raised when a newer login evicted the token from the active session limit."""
 
 
 class DuplicateEmailError(AuthenticationError):
@@ -35,6 +35,7 @@ class AuthConfigurationError(RuntimeError):
 
 
 class AuthService:
+    MAX_ACTIVE_SESSIONS = 2
     TOKEN_LIFETIME = timedelta(hours=12)
     EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
@@ -85,7 +86,13 @@ class AuthService:
 
         secret_key = self._secret_key()
         session_id = uuid4().hex
-        self.repository.set_active_session(user.id, session_id)
+        active_sessions = list(user.active_sessions)
+        if not active_sessions and user.active_session_id is not None:
+            active_sessions.append(user.active_session_id)
+        active_sessions = list(dict.fromkeys(active_sessions))
+        active_sessions.append(session_id)
+        active_sessions = active_sessions[-self.MAX_ACTIVE_SESSIONS :]
+        self.repository.set_active_sessions(user.id, active_sessions)
         now = datetime.now(UTC)
         token = jwt.encode(
             {
@@ -105,6 +112,8 @@ class AuthService:
                 full_name=user.full_name,
                 role=user.role,
                 active_session_id=session_id,
+                active_sessions=tuple(active_sessions),
+                current_session_id=session_id,
                 created_at=user.created_at,
             ),
             token,
@@ -128,18 +137,38 @@ class AuthService:
             raise InvalidAccessTokenError("Invalid or expired token")
         if not isinstance(session_id, str) or not session_id:
             raise InvalidAccessTokenError("Invalid or expired token")
-        if user.active_session_id is None:
+        active_sessions = user.active_sessions or (
+            (user.active_session_id,) if user.active_session_id else ()
+        )
+        if not active_sessions:
             raise InvalidAccessTokenError("Session is no longer active")
-        if session_id != user.active_session_id:
+        if session_id not in active_sessions:
             raise SessionInvalidatedError(
-                "Session invalidated: logged in from another device"
+                "Session invalidated: max 2 devices reached"
             )
-        return user
+        return User(
+            id=user.id,
+            email=user.email,
+            password_hash=user.password_hash,
+            full_name=user.full_name,
+            role=user.role,
+            active_session_id=user.active_session_id,
+            active_sessions=active_sessions,
+            current_session_id=session_id,
+            created_at=user.created_at,
+        )
 
     def logout(self, user: User) -> None:
         if user.id is None:
             raise InvalidAccessTokenError("Invalid or expired token")
-        self.repository.set_active_session(user.id, None)
+        if user.current_session_id is None:
+            raise InvalidAccessTokenError("Invalid or expired token")
+        remaining_sessions = tuple(
+            session_id
+            for session_id in user.active_sessions
+            if session_id != user.current_session_id
+        )
+        self.repository.set_active_sessions(user.id, remaining_sessions)
 
     @staticmethod
     def _password_matches(password: bytes, stored_hash: str) -> bool:

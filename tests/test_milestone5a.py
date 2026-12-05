@@ -113,7 +113,9 @@ def build_services():
     return services, market_data, flows_adapter
 
 
-def test_auth_login_kicks_out_prior_session_and_isolates_portfolios(monkeypatch):
+def test_auth_allows_two_sessions_then_evicts_oldest_and_isolates_portfolios(
+    monkeypatch,
+):
     monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-at-least-32-bytes")
     services, _, _ = build_services()
     client = TestClient(create_app(services))
@@ -155,12 +157,26 @@ def test_auth_login_kicks_out_prior_session_and_isolates_portfolios(monkeypatch)
         second_token = second_login.json()["access_token"]
         second_headers = {"Authorization": f"Bearer {second_token}"}
 
+        assert client.get("/auth/me", headers=first_headers).status_code == 200
+        assert client.get("/auth/me", headers=second_headers).status_code == 200
+
+        third_login = client.post(
+            "/auth/login",
+            json={
+                "email": "investor@example.com",
+                "password": "secure-password-1",
+            },
+        )
+        third_token = third_login.json()["access_token"]
+        third_headers = {"Authorization": f"Bearer {third_token}"}
+
         invalidated = client.get("/auth/me", headers=first_headers)
         assert invalidated.status_code == 401
         assert invalidated.json()["detail"] == (
-            "Session invalidated: logged in from another device"
+            "Session invalidated: max 2 devices reached"
         )
         assert client.get("/auth/me", headers=second_headers).status_code == 200
+        assert client.get("/auth/me", headers=third_headers).status_code == 200
 
         client.post(
             "/auth/register",
@@ -181,6 +197,7 @@ def test_auth_login_kicks_out_prior_session_and_isolates_portfolios(monkeypatch)
 
         assert client.post("/auth/logout", headers=second_headers).status_code == 200
         assert client.get("/auth/me", headers=second_headers).status_code == 401
+        assert client.get("/auth/me", headers=third_headers).status_code == 200
     finally:
         services.repository.close()  # type: ignore[attr-defined]
 
@@ -268,6 +285,19 @@ def test_existing_paper_trade_table_is_migrated_for_user_scoping(tmp_path):
             "opened_at DATETIME NOT NULL, status VARCHAR(8) NOT NULL, "
             "exit_price FLOAT, net_pnl_egp FLOAT, net_pnl_pct FLOAT)"
         )
+        connection.exec_driver_sql(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, "
+            "email VARCHAR(254) NOT NULL UNIQUE, "
+            "password_hash VARCHAR(128) NOT NULL, "
+            "full_name VARCHAR(128) NOT NULL, role VARCHAR(32) NOT NULL, "
+            "active_session_id VARCHAR(36), created_at DATETIME NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO users (id, email, password_hash, full_name, role, "
+            "active_session_id, created_at) VALUES "
+            "(1, 'legacy@example.com', 'hash', 'Legacy User', 'user', "
+            "'legacy-session', '2026-12-05 12:00:00')"
+        )
     legacy_engine.dispose()
 
     repository = SqlAlchemyRepository(database_url)
@@ -281,6 +311,24 @@ def test_existing_paper_trade_table_is_migrated_for_user_scoping(tmp_path):
         assert any(
             foreign_key["referred_table"] == "users"
             for foreign_key in foreign_keys
+        )
+        user_columns = {
+            column["name"]
+            for column in inspect(repository.engine).get_columns("users")
+        }
+        assert "active_sessions" in user_columns
+        legacy_user = repository.get_user_by_email("legacy@example.com")
+        assert legacy_user is not None
+        assert legacy_user.active_sessions == ("legacy-session",)
+        repository.set_active_sessions(
+            1,
+            ("legacy-session", "second-session"),
+        )
+        updated_user = repository.get_user_by_id(1)
+        assert updated_user is not None
+        assert updated_user.active_sessions == (
+            "legacy-session",
+            "second-session",
         )
     finally:
         repository.close()

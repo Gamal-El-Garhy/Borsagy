@@ -517,7 +517,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         except SessionInvalidatedError as exc:
             raise HTTPException(
                 status_code=401,
-                detail="Session invalidated: logged in from another device",
+                detail="Session invalidated: max 2 devices reached",
                 headers={"WWW-Authenticate": "Bearer"},
             ) from exc
         except AuthenticationError as exc:

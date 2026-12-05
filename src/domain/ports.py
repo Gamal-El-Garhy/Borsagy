@@ -112,8 +112,12 @@ class IUserRepository(ABC):
         """Look up one user by primary key."""
 
     @abstractmethod
-    def set_active_session(self, user_id: int, session_id: str | None) -> None:
-        """Replace or invalidate the user's active login session."""
+    def set_active_sessions(
+        self,
+        user_id: int,
+        session_ids: Sequence[str],
+    ) -> None:
+        """Replace the user's active login sessions."""
 
 
 class IStarredRepository(ABC):

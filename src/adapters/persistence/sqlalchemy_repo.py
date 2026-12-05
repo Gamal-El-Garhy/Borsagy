@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -68,6 +69,7 @@ class SqlAlchemyRepository(
             expire_on_commit=False,
         )
         Base.metadata.create_all(self.engine)
+        self._ensure_active_sessions()
         self._ensure_user_scoped_paper_trades()
         self._seed_stocks(settlement_types or {})
 
@@ -119,6 +121,16 @@ class SqlAlchemyRepository(
                 if index.name == "ix_paper_trades_user_id"
             )
             user_id_index.create(self.engine)
+
+    def _ensure_active_sessions(self) -> None:
+        columns = {
+            column["name"] for column in inspect(self.engine).get_columns("users")
+        }
+        if "active_sessions" not in columns:
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "ALTER TABLE users ADD COLUMN active_sessions TEXT"
+                )
 
     def upsert_candle(self, candle: Candle) -> None:
         with self.session_factory.begin() as session:
@@ -273,6 +285,15 @@ class SqlAlchemyRepository(
                     full_name=user.full_name,
                     role=user.role,
                     active_session_id=user.active_session_id,
+                    active_sessions=json.dumps(
+                        list(user.active_sessions)
+                        or (
+                            [user.active_session_id]
+                            if user.active_session_id is not None
+                            else []
+                        ),
+                        separators=(",", ":"),
+                    ),
                     created_at=user.created_at,
                 )
                 session.add(row)
@@ -292,12 +313,18 @@ class SqlAlchemyRepository(
             row = session.get(UserRow, user_id)
             return self._user_from_row(row) if row is not None else None
 
-    def set_active_session(self, user_id: int, session_id: str | None) -> None:
+    def set_active_sessions(
+        self,
+        user_id: int,
+        session_ids: Sequence[str],
+    ) -> None:
+        active_sessions = list(dict.fromkeys(session_ids))
         with self.session_factory.begin() as session:
             row = session.get(UserRow, user_id)
             if row is None:
                 raise KeyError(f"Unknown user id: {user_id}")
-            row.active_session_id = session_id
+            row.active_sessions = json.dumps(active_sessions, separators=(",", ":"))
+            row.active_session_id = active_sessions[-1] if active_sessions else None
 
     def get_starred_stocks(self, user_id: int) -> Sequence[StarredStock]:
         with self.session_factory() as session:
@@ -373,6 +400,21 @@ class SqlAlchemyRepository(
 
     @staticmethod
     def _user_from_row(row: UserRow) -> User:
+        if row.active_sessions is None:
+            active_sessions = (
+                (row.active_session_id,) if row.active_session_id else ()
+            )
+        else:
+            try:
+                decoded_sessions = json.loads(row.active_sessions)
+            except json.JSONDecodeError:
+                decoded_sessions = []
+            active_sessions = (
+                tuple(dict.fromkeys(item for item in decoded_sessions if item))
+                if isinstance(decoded_sessions, list)
+                and all(isinstance(item, str) for item in decoded_sessions)
+                else ()
+            )
         return User(
             id=row.id,
             email=row.email,
@@ -380,6 +422,7 @@ class SqlAlchemyRepository(
             full_name=row.full_name,
             role=row.role,
             active_session_id=row.active_session_id,
+            active_sessions=active_sessions,
             created_at=SqlAlchemyRepository._aware_timestamp(row.created_at),
         )
 

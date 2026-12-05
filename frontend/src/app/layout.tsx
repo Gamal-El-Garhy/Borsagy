@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Cairo, Plus_Jakarta_Sans } from "next/font/google";
 import type { ReactNode } from "react";
+import { AppProviders } from "@/components/providers";
 import "./globals.css";
 
 const cairo = Cairo({
@@ -25,12 +26,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html
-      lang="en"
-      dir="ltr"
-      className={`${cairo.variable} ${jakarta.variable} h-full antialiased`}
-    >
-      <body className="min-h-full">{children}</body>
+    <html lang="en" dir="ltr" className={`${cairo.variable} ${jakarta.variable} dark`}>
+      <body className="min-h-full antialiased">
+        <AppProviders>{children}</AppProviders>
+      </body>
     </html>
   );
 }

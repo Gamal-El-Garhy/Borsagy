@@ -1,36 +1,42 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Borsagy Frontend
 
-## Getting Started
+Borsagy is a bilingual, RTL-aware Next.js App Router frontend for the FastAPI
+market and portfolio API. It uses TypeScript, Tailwind CSS, and TradingView
+Lightweight Charts.
 
-First, run the development server:
+## Run locally
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+By default, browser API requests use the same-origin `/api/backend` proxy. The
+Next.js rewrite forwards requests to `BACKEND_INTERNAL_URL`, or to
+`http://127.0.0.1:8000` when that variable is unset. `NEXT_PUBLIC_API_URL` can
+override the browser-facing API base when needed.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+The API must be running and configured with `JWT_SECRET_KEY`. Users can
+register or sign in at `/login`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Pages
 
-## Learn More
+- `/watchlist` — searchable EGX stocks, starred-stock scan, and position advice.
+- `/portfolio` — open holdings, current valuation, and position actions.
+- `/pro/charts` — four-index breadth, market flows, candlestick/volume, RSI-14,
+  and relative-performance charts.
+- `/pro/backtest` — date-sliced historical strategy results and CSV export.
+- `/pro/excel` — authenticated spreadsheet import/export and portfolio
+  allocation analysis.
 
-To learn more about Next.js, take a look at the following resources:
+The shared navigation shell provides Arabic/English, dark/light, Investor/Pro
+Analyst, and 60-second auto-refresh controls. API requests attach the saved
+bearer token; expired or invalidated sessions are cleared and sent back to
+`/login`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Quality checks
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run lint
+npm run build
+```
