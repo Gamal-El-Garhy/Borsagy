@@ -25,6 +25,8 @@ class StockMeta:
     sector: str
     shariah_status: ShariahStatus
     reference_bounds: tuple[float, float] | None = None
+    name_ar: str = ""
+    name_en: str = ""
 
 
 @dataclass(frozen=True)

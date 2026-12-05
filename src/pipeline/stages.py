@@ -134,6 +134,8 @@ class ShariahBadgeStage(IPipelineStage):
                 context.stock_meta.sector,
                 ShariahStatus.NON_EGX33_UNVERIFIED,
                 context.stock_meta.reference_bounds,
+                context.stock_meta.name_ar,
+                context.stock_meta.name_en,
             )
         return context
 

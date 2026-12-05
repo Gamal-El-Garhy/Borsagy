@@ -1,12 +1,13 @@
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any, cast
 
 from ..domain.models import Candle, SignalDirection, TechnicalSignal
 from ..domain.ports import ISignalStrategy
 
 
-class StrategyEngine:
+class StrategyEngine(ISignalStrategy):
     def __init__(
         self,
         strategies: Sequence[ISignalStrategy] | None = None,
@@ -41,10 +42,11 @@ class StrategyEngine:
                 continue
         return defaults
 
-    def evaluate(self, context: Sequence[Candle]) -> TechnicalSignal:
-        signals = [strategy.evaluate(context) for strategy in self.strategies]
+    def evaluate(self, context: Any) -> TechnicalSignal:
+        candles = cast(Sequence[Candle], context)
+        signals = [strategy.evaluate(candles) for strategy in self.strategies]
         if not signals:
-            ticker = context[-1].ticker if context else ""
+            ticker = candles[-1].ticker if candles else ""
             return TechnicalSignal(ticker, SignalDirection.HOLD, 0.0, "No strategies registered")
 
         buy_signals = [signal for signal in signals if signal.direction == SignalDirection.BUY]
@@ -55,5 +57,5 @@ class StrategyEngine:
         if sell_signals:
             best = max(sell_signals, key=lambda signal: signal.confidence)
             return best
-        ticker = context[-1].ticker if context else ""
+        ticker = candles[-1].ticker if candles else ""
         return TechnicalSignal(ticker, SignalDirection.HOLD, 0.0, "No strategy confirmed")

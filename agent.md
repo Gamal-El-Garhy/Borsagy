@@ -15,10 +15,11 @@ Follow Hexagonal Architecture (Ports and Adapters) as drawn in `docs/03_diagrams
 
 - Python 3.12.
 - FastAPI REST API.
-- pandas and pandas-ta for analytics.
+- pandas and pandas-ta for analytics; Plotly for charts.
+- openpyxl for Excel portfolio files and httpx for API clients/tests.
 - PostgreSQL application persistence behind Repository ports; SQLite in-memory for isolated tests.
 - Streamlit MVP web dashboard.
-- python-telegram-bot notifications linking back to the web dashboard.
+- python-telegram-bot bot/notifications linking back to the web dashboard.
 - pytest unit/integration tests.
 - Docker portability is mandatory through a `Dockerfile` and `docker-compose.yml` for one-command deployment. Kubernetes is out of scope for MVP.
 
@@ -27,11 +28,15 @@ Source, once application code exists, lives only in these trees:
 | Path | Allowed contents |
 | --- | --- |
 | `src/domain/` | EGX rules, price-action facts, P&L, entities, value objects. Zero third-party libraries |
+| `src/portfolio/` | Pure portfolio valuation, fee-netted P&L, allocations, Shariah breakdown, concentration alerts |
 | `src/strategies/` | Sample `ISignalStrategy` classes on domain facts. No proprietary weights |
 | `src/pipeline/` | `IPipelineStage` chain: sanity veto, `MarketRulesStage`, Shariah tag, geopolitics penalty, fees |
 | `src/agents/` | Technical agent, non-blocking Shariah tagger, geopolitical/macro agent |
-| `src/adapters/data/` | `IMarketDataProvider`, `INewsProvider`, calendar, disclosures |
-| `src/adapters/notifications/` | Telegram and web dashboard subscribers |
+| `src/adapters/data/` | Market/news providers, Excel portfolio file parsing/export, calendar, disclosures |
+| `src/adapters/persistence/` | SQLAlchemy implementations of Repository ports |
+| `src/adapters/notifications/` | Telegram bot and notification subscribers |
+| `src/api/` | Thin FastAPI routes and application composition |
+| `src/ui/` | Bilingual Streamlit presentation; API client only, no business calculations |
 | `tests/` | `pytest` with in-memory fakes |
 
 Ports and interfaces to use, and not to bypass:
@@ -106,7 +111,7 @@ Future milestones MUST read `src/domain/ports.py` and this section before genera
   - `as_of: datetime`
   - `context: Any` only in the existing `ISignalStrategy` and `IPipelineStage` placeholders until their domain context types are specified.
 - `IMarketDataProvider.get_candles(ticker, timeframe, start, end) -> Sequence[Candle]` is the canonical market-data signature.
-- `INewsProvider.fetch(topics, as_of) -> Sequence[Any]` is the canonical news signature.
+- `INewsProvider.fetch(topics, as_of) -> Sequence[GeopoliticalAlert]` is the canonical news signature.
 - `ISignalStrategy.evaluate(context) -> TechnicalSignal` and `IPipelineStage.process(context) -> Any` are the canonical strategy/pipeline signatures.
 - `IEventSubscriber.handle(event) -> None` is the canonical observer signature.
 - `ILLMProvider.generate(prompt: str, **kwargs: Any) -> str` is the canonical future LLM signature.
@@ -133,6 +138,15 @@ Future milestones MUST read `src/domain/ports.py` and this section before genera
 - `PositionAdvisor.advise(ticker, entry_price, candles, stock_meta, geopolitical_alert=None) -> PositionAdvice` returns non-custodial guidance with gross/net P&L, support/resistance, the Shariah and settlement tags, and any geopolitical warning. Supports must be below current price; when none exists, the suggested stop uses the configurable `trailing_stop_pct` (default 5%).
 - `MacroNewsAdapter.fetch(topics: Sequence[str], as_of: datetime) -> Sequence[GeopoliticalAlert]` is the canonical news-port method. It returns deduplicated, ticker/sector-relevant alerts directly and retries transient network/HTTP failures up to the configured retry count.
 - `SqlAlchemyRepository` is the PostgreSQL/SQLite persistence adapter. It owns the four linked tables (`stocks`, `candles`, `signal_logs`, `paper_trades`) and idempotently refreshes all starter-stock metadata; tests use `sqlite:///:memory:`.
+- `PortfolioManager.summarize(holdings: Sequence[PaperTrade], current_prices: Mapping[str, float], geopolitical_alerts: Sequence[GeopoliticalAlert] = ()) -> PortfolioSummary` calculates current value, cost basis, fee-net P&L, sector/Shariah value percentages, and >30% stock/sector or matching HIGH RISK warnings. `close_trade(trade: PaperTrade, exit_price: float) -> PaperTrade` applies round-trip fees and marks the trade closed.
+- `ExcelPortfolioAdapter.parse_file(file_name: str, content: bytes, opened_at: datetime | None = None) -> list[PaperTrade]` validates and maps English/Arabic input headers; `import_file` has the same arguments and persists via `IPaperTradeRepository`. `export_file(holdings: Sequence[PaperTrade], file_format: str) -> tuple[bytes, str, str]` returns content, media type, and filename.
+- `MacroNewsAdapter.fetch(topics: Sequence[str], as_of: datetime) -> Sequence[GeopoliticalAlert]` returns deduplicated ticker/sector-relevant alerts and retries transient feed failures.
+- `src/api/main.py` is the composition root. Route handlers use Pydantic schemas and delegate signal, pipeline, advisor, backtest, portfolio, and persistence behavior. `/backtest` passes the requested inclusive date slice to `IMarketDataProvider`.
+- The REST contract includes `GET /health`, `/stocks`, `/scan`, `/chart-data`, `/portfolio`, `GET /portfolio/export`, `POST /advise`, `/backtest`, `/portfolio`, `/portfolio/import`, and `PATCH /portfolio/{trade_id}/close`. CORS origins and basic rate limits are environment-configured.
+- The Streamlit UI exposes `AR`/`EN` and Investor/Pro Analyst selectors. Its Pro Analyst date slicer passes the selected start/end timestamps to `/backtest`; chart and portfolio calculations remain in API/core services.
+- `TelegramBotAdapter` formats bilingual `/start`, `/scan`, `/status`, and `/check` replies through the API. `WEB_DASHBOARD_URL` and `TELEGRAM_BOT_TOKEN` are environment values; never log or hardcode the token.
+- `TelegramBotAdapter.format_check(advice: Mapping[str, Any], language: str = "EN") -> str`, `format_scan(results: Sequence[Mapping[str, Any]], language: str = "EN") -> str`, and `format_daily_summary(summary: Mapping[str, Any], language: str = "EN") -> str` format API responses only; they do not recalculate decisions or portfolio metrics.
+- `Dockerfile` uses `python:3.12-slim` and runtime `requirements.txt`; Compose runs PostgreSQL, API, and dashboard, with Telegram isolated behind its optional profile.
 
 ## Mandatory Quality Gates
 
@@ -167,3 +181,6 @@ After every completed task, update the Development History table at the bottom o
 | 13 | 2026-12-04 | Implemented Milestone 3A: added pure-domain persistence/backtest/advice models and repository ports; SQLAlchemy PostgreSQL/SQLite four-table persistence with starter-stock seeding and candle upserts; a next-open, zero-lookahead backtester; a non-custodial position advisor; and a timeout-bounded RSS macro/geopolitics adapter. Updated PostgreSQL deployment documentation and added SQLite, backtest, advice, and mocked RSS tests. Ruff and Mypy passed; pytest: 35 passed. |
 | 14 | 2026-12-04 | Fixed historical multi-year yfinance bounds handling by basing reference-bound and global piastre-scale checks on the latest five closes while preserving per-candle correction for sudden 100x scale anomalies. Added BIOC.CA three-year rally and individual-spike regressions. Ruff and Mypy passed; pytest: 37 passed. |
 | 15 | 2026-12-04 | Fixed Milestone 3A audit issues: compounded backtest returns and drawdown consistently and annualized Sharpe using trading span and optional risk-free rate; restricted advisor support to levels below market and made trailing stops configurable; indexed signal/trade timestamps and made stock seeding update existing rows; changed macro news to deduplicated ticker-specific alerts with transient retries. Added audit regression tests. Ruff and Mypy passed; pytest: 46 passed. |
+| 16 | 2026-12-04 | Completed Milestone 3B documentation and application adapters: added pure portfolio valuation/concentration logic, bilingual Excel/CSV import-export, FastAPI scan/advice/backtest/portfolio routes with CORS and rate limiting, bilingual dual-mode Plotly Streamlit UI, Telegram command/summary formatting, and PostgreSQL/API/dashboard/optional-bot Compose deployment. Added API, portfolio, Excel, and Telegram tests; Ruff, Mypy, and the complete pytest suite passed. |
+| 17 | 2026-12-05 | Implemented Milestone 4 full EGX index catalogs and filtering, official EGX constituent fallback adapter, concurrent BatchScanner fault isolation, and the Telda-inspired bilingual RTL/mobile Streamlit overhaul with single-stock caching and 3-tab Investor Mode. Added index/parser/scanner tests and an EGX stress benchmark. Ruff, Mypy, and the complete pytest suite pass with zero regressions (54 tests). |
+| 18 | 2026-12-05 | Completed dashboard and index edge cases: switched both modes to lazy segmented navigation, deferred export generation, added bilingual freshness and price-aware Market Pulse cards, dynamic TTL-cached EGX constituents with local catalog fallback and bilingual company names, per-position portfolio closing, and print reports. Kept scanner workers away from repository/session state and added focused regressions. Ruff and Mypy passed; pytest: 57 passed (one upstream Starlette/httpx deprecation warning). |

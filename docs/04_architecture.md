@@ -4,7 +4,7 @@
 **Status:** Revised 2026-12-04
 **Companions:** `docs/01_requirements.md`, `docs/02_ambiguities.md`, `docs/03_diagrams.md`
 
-This document freezes the source layout, SOLID boundaries, the four patterns, and the public/private split. Interface sketches below are the contract. They are not application code. Implementations arrive in a later phase.
+This document defines the source layout, SOLID boundaries, core patterns, public/private split, and implementation contracts.
 
 ## 1. Source layout
 
@@ -14,12 +14,14 @@ src/
   core/                        # in-process EventBus and core-only composition types
   strategies/                  # sample ISignalStrategy classes (public)
   pipeline/                    # IPipelineStage chain
+  portfolio/                   # pure portfolio calculations and concentration rules
   agents/                      # technical, Shariah tagger, geopolitics
   adapters/
-    data/                      # YFinanceAdapter, MacroNewsAdapter, calendar, disclosures
-    notifications/             # Telegram, web dashboard subscribers
+    data/                      # market/news providers and Excel portfolio adapter
+    persistence/               # SQLAlchemy repository adapters
+    notifications/             # Telegram bot and notification subscribers
   api/                         # FastAPI REST API
-  web/                         # Streamlit MVP dashboard
+  ui/                          # bilingual Streamlit dashboard
 tests/                         # pytest; no network and no tokens required
 config/
   private_alpha/               # proprietary weights (gitignored, not in src/)
@@ -31,18 +33,20 @@ config/
 | `src/core/` | In-process `EventBus` and core-only shared types. No HTTP, vendor, database, UI, or notification imports |
 | `src/strategies/` | Pluggable price-action strategies. Sample strategies live here and stay free of secret weights |
 | `src/pipeline/` | Chain of Responsibility: data sanity, market rules, Shariah tag, geopolitics multiplier, fees and net P&L |
+| `src/portfolio/` | Pure portfolio valuation, fee-netted P&L, Shariah/sector allocation, and concentration warnings |
 | `src/agents/` | Technical readout, Shariah tagger, geopolitical and macro scoring |
-| `src/adapters/data/` | `YFinanceAdapter`, `MacroNewsAdapter`, EGX disclosures, and the EGX calendar. Only this tree talks to those vendors |
-| `src/adapters/notifications/` | Telegram bot and web dashboard. Format and deliver. No business rules |
+| `src/adapters/data/` | `YFinanceAdapter`, `MacroNewsAdapter`, Excel import/export, EGX disclosures, and the EGX calendar |
+| `src/adapters/persistence/` | SQLAlchemy implementation of candle, signal, and paper-trade repository ports |
+| `src/adapters/notifications/` | Telegram bot and notification subscribers. Format and deliver. No business rules |
 | `src/api/` | FastAPI REST endpoints and API composition |
-| `src/web/` | Streamlit MVP dashboard |
+| `src/ui/` | Bilingual Streamlit dashboard; presentation and input only |
 | `tests/` | Unit tests for domain, strategies, pipeline stages, and in-memory adapters |
 
 `EventBus` is an in-process pub/sub component inside `src/core/` for MVP code, with zero external imports. Telegram, the web dashboard, and the paper-trading store implement `IEventSubscriber` in `src/adapters/`. The bus does not import those SDKs.
 
 ## 1.1 Technology stack and deployment
 
-The MVP stack is Python 3.12, FastAPI for REST, pandas/pandas-ta for analytics, PostgreSQL behind Repository ports, SQLite in-memory for isolated tests, Streamlit for the web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
+The MVP stack is Python 3.12, FastAPI for REST, pandas/pandas-ta for analytics, Plotly for charts, openpyxl for `.xlsx` files, httpx for HTTP clients/tests, PostgreSQL behind Repository ports, SQLite in-memory for isolated tests, Streamlit for the bilingual web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
 
 PostgreSQL is the application persistence engine and is accessed only through Repository ports. SQLite in-memory supports fast persistence tests using the same SQLAlchemy adapter. Domain and strategy code must not import either database implementation.
 
@@ -51,6 +55,18 @@ Telegram notifications shall include or provide a link back to the relevant Stre
 Docker portability is mandatory: the repository shall include a `Dockerfile` and `docker-compose.yml` that start the API and Streamlit dashboard for one-command local deployment. Kubernetes manifests and managed orchestration are deferred and out of scope for the MVP.
 
 API targets: non-feed-network operations should meet a 95th-percentile response time of 500 ms in the MVP test environment. External feed calls require bounded timeouts and a bounded response or async/pending state. Basic CORS restrictions and route rate limiting are required.
+
+### 1.2 Portfolio, API, UI, and bot composition
+
+Portfolio calculations live in `src/portfolio/manager.py` and use domain models and repository ports only. A single-stock or sector allocation above 30% of portfolio value is a concentration warning; a matching HIGH RISK geopolitical alert is surfaced without hard-vetoing the holding. The Excel adapter owns English/Arabic header mapping and `.xlsx`/`.csv` parsing/export, and persists holdings only through `IPaperTradeRepository`.
+
+The FastAPI application is the composition root. Route handlers validate and serialize data, then delegate to the strategy/pipeline, advisor, backtester, portfolio manager, Excel adapter, or repositories. `GET /scan`, `POST /advise`, and `POST /backtest` must not duplicate domain calculations. Backtest dates define an inclusive exact candle slice. CORS origins, rate limits, database URL, bot token, and dashboard URL are environment configuration; route throttling must return 429.
+
+The Streamlit UI supports `AR`/`EN` language selection and Investor/Pro Analyst modes. Investor Mode keeps the decision surface concise. Pro Analyst Mode uses Plotly candlestick and volume charts with date slicing, standard zoom ranges, and swing support/resistance annotations; every selected date range is the exact input range to the backtester. The UI calls application services/API and does not implement portfolio or market-rule calculations.
+
+The Telegram bot is an optional output adapter. `/start`, `/scan`, `/status`, and `/check <ticker> <entry_price>` delegate to the same application services as the API/UI. Messages may be rendered in Arabic or English, but the adapter does not calculate signals, position advice, or portfolio metrics. Daily summaries include `WEB_DASHBOARD_URL`. The token is read from the environment and never logged.
+
+Docker Compose starts PostgreSQL, API, and dashboard; Telegram is isolated behind an optional `telegram` profile and requires a configured `TELEGRAM_BOT_TOKEN`. One `python:3.12-slim` image uses runtime dependencies only. Kubernetes remains out of scope.
 
 ## 2. SOLID
 
@@ -131,8 +147,8 @@ class INewsProvider(ABC):
         self,
         topics: Sequence[str],
         as_of: datetime,
-    ) -> Sequence[NewsItem]:
-        """Return news items relevant to the given topics as of a timestamp."""
+    ) -> Sequence[GeopoliticalAlert]:
+        """Return deduplicated ticker-specific risk alerts as of a timestamp."""
 ```
 
 `YFinanceAdapter` is one `IMarketDataProvider`. `PaidEgxFeedAdapter` is the future substitute. `MacroNewsAdapter` is the MVP `INewsProvider`.

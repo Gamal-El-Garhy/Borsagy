@@ -8,7 +8,7 @@ from tradingview_ta import Interval, TA_Handler
 
 from ...domain.models import Candle
 from ...domain.ports import IMarketDataProvider
-from ...domain.watchlist import STARTER_STOCKS
+from ...domain.watchlist import ALL_STOCKS
 
 CAIRO_TZ = ZoneInfo("Africa/Cairo")
 
@@ -20,7 +20,7 @@ class TradingViewAdapter(IMarketDataProvider):
         self.timeout = timeout
         self.reference_bounds = {
             stock.ticker: stock.reference_bounds
-            for stock in STARTER_STOCKS
+            for stock in ALL_STOCKS
             if stock.reference_bounds is not None
         }
 

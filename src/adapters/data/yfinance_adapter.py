@@ -11,7 +11,7 @@ import yfinance as yf
 
 from ...domain.models import Candle
 from ...domain.ports import IMarketDataProvider
-from ...domain.watchlist import STARTER_STOCKS
+from ...domain.watchlist import ALL_STOCKS
 
 
 class YFinanceAdapter(IMarketDataProvider):
@@ -25,7 +25,7 @@ class YFinanceAdapter(IMarketDataProvider):
         if not reference_bounds:
             self.reference_bounds = {
                 stock.ticker: stock.reference_bounds
-                for stock in STARTER_STOCKS
+                for stock in ALL_STOCKS
                 if stock.reference_bounds is not None
             }
 

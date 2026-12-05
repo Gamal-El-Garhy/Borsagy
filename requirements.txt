@@ -1,8 +1,13 @@
 beautifulsoup4
 fastapi
+httpx
+openpyxl
 pandas
 pandas-ta
+plotly
 pytest
+python-multipart
+python-telegram-bot
 python-dotenv
 requests
 sqlalchemy

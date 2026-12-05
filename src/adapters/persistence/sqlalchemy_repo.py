@@ -4,10 +4,11 @@ from datetime import UTC, datetime
 
 from sqlalchemy import Engine, create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from ...domain.models import Candle, FinalDecision, PaperTrade, SettlementType
 from ...domain.ports import ICandleRepository, IPaperTradeRepository, ISignalRepository
-from ...domain.watchlist import STARTER_STOCKS
+from ...domain.watchlist import STARTER_STOCKS, get_stock_meta
 from .orm_models import Base, CandleRow, PaperTradeRow, SignalLogRow, StockRow
 
 
@@ -22,7 +23,15 @@ class SqlAlchemyRepository(ICandleRepository, ISignalRepository, IPaperTradeRepo
         self.database_url: str = (
             database_url or os.getenv("DATABASE_URL") or "sqlite:///:memory:"
         )
-        self.engine: Engine = create_engine(self.database_url)
+        self.engine: Engine
+        if self.database_url in {"sqlite://", "sqlite:///:memory:"}:
+            self.engine = create_engine(
+                self.database_url,
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+            )
+        else:
+            self.engine = create_engine(self.database_url)
         if self.database_url.startswith("sqlite"):
             event.listen(self.engine, "connect", self._enable_sqlite_foreign_keys)
         self.session_factory = sessionmaker(
@@ -135,6 +144,20 @@ class SqlAlchemyRepository(ICandleRepository, ISignalRepository, IPaperTradeRepo
         if trade.status not in {"OPEN", "CLOSED"}:
             raise ValueError("PaperTrade status must be OPEN or CLOSED")
         with self.session_factory.begin() as session:
+            if session.get(StockRow, trade.ticker) is None:
+                stock = get_stock_meta(trade.ticker)
+                bounds = stock.reference_bounds
+                session.add(
+                    StockRow(
+                        ticker=stock.ticker,
+                        sector=stock.sector,
+                        shariah_status=stock.shariah_status.value,
+                        settlement_type=SettlementType.T2.value,
+                        min_bound=bounds[0] if bounds else None,
+                        max_bound=bounds[1] if bounds else None,
+                    )
+                )
+                session.flush()
             row = (
                 session.get(PaperTradeRow, trade.id)
                 if trade.id is not None

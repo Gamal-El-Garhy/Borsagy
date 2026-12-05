@@ -104,6 +104,42 @@ The engine shall:
 
 Alerts are a consequence of a validated strategy plus current market facts. A HIGH RISK geopolitics flag travels with the alert as a penalty, a smaller suggested size, and a red warning banner. A hard veto, reserved for a failed data sanity check, a trading halt, or near-zero liquidity, stops the actionable alert.
 
+### 3.6 Portfolio Management
+
+The platform shall provide non-custodial portfolio management backed by `IPaperTradeRepository`.
+
+- Users can add holdings, close holdings, view open and closed trades, and export current portfolio data.
+- Portfolio files can be imported from `.xlsx` and `.csv`. Import accepts English headers (`ticker`, `quantity`, `entry_price`) and Arabic headers (`السهم`, `الكمية`, `سعر الشراء`).
+- Bare starter symbols such as `TMGH` are normalized to the canonical `.CA` ticker format. Invalid rows are reported without silently accepting malformed holdings.
+- Portfolio reporting includes total market value, cost basis, net P&L after EGX round-trip fees, Shariah-status breakdown, and sector allocation.
+- A concentration warning is shown when a single stock or sector exceeds 30% of total portfolio value. Any holding with a matching geopolitical HIGH RISK alert also receives a prominent warning.
+- Portfolio business calculations and concentration rules live in `src/portfolio/manager.py`; file parsing/export lives in the Excel adapter.
+
+### 3.7 REST API
+
+The FastAPI adapter exposes health and starter-stock metadata, market scan, position advice, date-sliced backtesting, and portfolio read/add/close/import/export operations. Routes validate requests and serialize responses but delegate business rules and calculations to the strategy, pipeline, backtesting, advisor, portfolio, and repository services.
+
+The API includes:
+
+- `GET /health` and `GET /stocks`.
+- `GET /scan` for a current watchlist scan.
+- `POST /advise` and `POST /backtest`; backtests use the exact inclusive `start` and `end` candle slice requested.
+- `GET /portfolio`, `POST /portfolio`, `PATCH /portfolio/{trade_id}/close`, `POST /portfolio/import`, and `GET /portfolio/export`.
+
+### 3.8 Bilingual Web Dashboard
+
+The Streamlit dashboard shall support Arabic (`AR`) and English (`EN`) and switch between Investor and Pro Analyst modes.
+
+- Investor Mode presents the “I hold a stock, what should I do?” advisor flow, all eight watchlist badges, red geopolitical warnings, and a concise portfolio summary.
+- Pro Analyst Mode provides interactive Plotly candlestick and volume charts, range slider and `1M`/`3M`/`6M`/`1Y`/`3Y` range controls, and visible swing support/resistance levels.
+- A date-range slicer reruns a backtest on the exact selected candle slice and displays Win Rate, Net Return, Maximum Drawdown, Sharpe Ratio, Profit Factor, trade history, and CSV export.
+- Portfolio management supports `.xlsx` and `.csv` import, add/close operations, sector and Shariah allocation charts, concentration/geopolitical warnings, and updated portfolio exports.
+- Arabic language mode localizes interface text and labels; canonical tickers and Shariah enum values remain unchanged.
+
+### 3.9 Telegram Bot
+
+The Telegram adapter shall support `/start`, `/scan`, `/status`, and `/check <ticker> <entry_price>`. It formats scan and advisor results in Arabic or English without duplicating business calculations. A daily post-close summary links to the dashboard using `WEB_DASHBOARD_URL`. Bot tokens are read from the environment, and bot service startup is optional.
+
 ## 4. Non-Functional Requirements
 
 ### 4.0 Technology stack
@@ -113,9 +149,12 @@ The MVP shall use:
 - Python 3.12.
 - FastAPI for the REST API.
 - pandas and pandas-ta for analytics and price-action indicators.
+- Plotly for interactive financial charts and portfolio allocation charts.
+- openpyxl for `.xlsx` portfolio import/export.
+- python-telegram-bot for Telegram notifications and bot commands.
+- httpx for asynchronous API clients and integration testing.
 - PostgreSQL for application persistence, accessed only through a Repository port; SQLite in-memory is supported for isolated tests.
 - Streamlit for the MVP web dashboard.
-- python-telegram-bot for notifications that link back to the web dashboard.
 - pytest for unit and integration tests.
 - Docker with a `Dockerfile` and `docker-compose.yml` for one-command local deployment.
 
@@ -125,15 +164,20 @@ Kubernetes and managed container orchestration are out of scope for the MVP.
 
 Business rules live inside the application core. External systems connect through ports.
 
-Intended layout (created in later phases, not in this step):
+Application module ownership:
 
 | Path | Responsibility |
 | --- | --- |
 | `src/domain` | Entities, value objects, EGX rules, price-action facts, P&L netting |
+| `src/portfolio` | Pure portfolio valuation, allocation, Shariah breakdown, and concentration calculations |
 | `src/strategies` | Strategy definitions and signal generation on domain facts |
 | `src/pipeline` | Orchestration, including the Risk Manager gate |
 | `src/agents` | Technical, Shariah, and geopolitical/macro agents |
-| `src/adapters` | Market data, calendars, news, persistence, Telegram, and other I/O |
+| `src/adapters/data` | Market data, calendars, news, and Excel portfolio file parsing/export |
+| `src/adapters/persistence` | Repository implementations for PostgreSQL and SQLite |
+| `src/adapters/notifications` | Telegram and other notification delivery |
+| `src/api` | FastAPI routes and application composition |
+| `src/ui` | Bilingual Streamlit presentation and interactive chart controls |
 
 Domain and strategy code must not import Telegram, HTTP clients, or vendor SDKs. Adapters implement ports such as `IMarketDataProvider`. Replacing yfinance with a paid EGX feed must not require edits to strategy or price-action logic.
 
@@ -144,7 +188,7 @@ Domain and strategy code must not import Telegram, HTTP clients, or vendor SDKs.
 - FastAPI endpoints shall have CORS restricted to configured dashboard origins; credentials and wild-card CORS origins shall not be combined.
 - The MVP shall apply basic rate limiting to public API routes and shall return HTTP 429 when a client exceeds the configured limit.
 - Authentication/authorization for the initial local deployment may remain configurable, but secret-bearing endpoints shall not be exposed without a configured authentication mechanism.
-- Docker portability is mandatory: the repository shall provide a `Dockerfile` and `docker-compose.yml` that start the API and Streamlit dashboard with one command. Kubernetes manifests and Kubernetes-only dependencies are out of scope.
+- Docker portability is mandatory: the repository shall provide a `Dockerfile` and `docker-compose.yml` that start PostgreSQL, the API, and Streamlit dashboard with one command. The Telegram bot is an optional Compose profile and requires `TELEGRAM_BOT_TOKEN`. Kubernetes manifests and Kubernetes-only dependencies are out of scope.
 
 ### 4.3 Testability
 
