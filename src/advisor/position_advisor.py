@@ -48,8 +48,12 @@ class PositionAdvisor:
         pivot_highs, pivot_lows = SwingRetestStrategy(lookback=2).get_pivots(candles)
         support_levels = [price for _, price in pivot_lows if price < current_price]
         resistance_levels = [price for _, price in pivot_highs if price > current_price]
-        latest_swing_support = pivot_lows[-1][1] if pivot_lows else None
-        support = max(support_levels) if support_levels else None
+        latest_swing_support = next(
+            (price for _, price in reversed(pivot_lows) if price < current_price),
+            None,
+        )
+        latest_swing_pivot = pivot_lows[-1][1] if pivot_lows else None
+        support = max(support_levels) if support_levels else latest_swing_support
         resistance = min(resistance_levels) if resistance_levels else None
         trailing_stop = (
             max(support, current_price * (1.0 - self.trailing_stop_pct))
@@ -57,7 +61,7 @@ class PositionAdvisor:
             else current_price * (1.0 - self.trailing_stop_pct)
         )
 
-        if latest_swing_support is not None and current_price < latest_swing_support:
+        if latest_swing_pivot is not None and current_price < latest_swing_pivot:
             action_code = "CAUTION_SUPPORT_BREAK"
         elif resistance is not None and current_price >= resistance * 0.98:
             action_code = "TAKE_PROFIT_ZONE"

@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import date
 from math import inf, isfinite, sqrt
 
 from ..domain.models import (
@@ -96,41 +97,35 @@ class BacktestEngine:
             )
             index = exit_index + 1
 
-        returns = [trade.net_return_pct for trade in trades]
         wins = [trade for trade in trades if trade.net_pnl_egp > 0]
         losses = [trade for trade in trades if trade.net_pnl_egp < 0]
-        equity = 1.0
-        equity_curve = [equity]
+        equity_curve = self._daily_equity_curve(candles, trades)
+        daily_returns = [
+            current / previous - 1.0
+            for previous, current in zip(
+                equity_curve,
+                equity_curve[1:],
+                strict=False,
+            )
+        ]
         peak = 1.0
         max_drawdown = 0.0
-        for return_pct in returns:
-            equity *= 1.0 + return_pct / 100.0
-            equity_curve.append(equity)
+        for equity in equity_curve[1:]:
             peak = max(peak, equity)
             if peak:
                 max_drawdown = max(max_drawdown, (peak - equity) / peak * 100.0)
 
         sharpe_ratio = 0.0
-        if len(returns) > 1:
-            span_seconds = (
-                trades[-1].exit_timestamp - trades[0].entry_timestamp
-            ).total_seconds()
-            span_years = span_seconds / (365.25 * 24.0 * 60.0 * 60.0)
-            trades_per_year = len(returns) / span_years if span_years > 0 else 0.0
-            risk_free_per_trade_pct = (
-                self.risk_free_rate * 100.0 / trades_per_year
-                if trades_per_year > 0
-                else 0.0
-            )
+        if len(daily_returns) > 1:
             excess_returns = [
-                value - risk_free_per_trade_pct for value in returns
+                value - self.risk_free_rate / 252.0 for value in daily_returns
             ]
             mean_return = sum(excess_returns) / len(excess_returns)
             variance = sum((value - mean_return) ** 2 for value in excess_returns) / (
                 len(excess_returns) - 1
             )
             if variance > 0:
-                sharpe_ratio = mean_return / sqrt(variance) * sqrt(trades_per_year)
+                sharpe_ratio = mean_return / sqrt(variance) * sqrt(252.0)
 
         gross_wins = sum(trade.net_pnl_egp for trade in wins)
         gross_losses = abs(sum(trade.net_pnl_egp for trade in losses))
@@ -145,3 +140,41 @@ class BacktestEngine:
             profit_factor=profit_factor,
             trades=trades,
         )
+
+    def _daily_equity_curve(
+        self,
+        candles: Sequence[Candle],
+        trades: Sequence[BacktestTrade],
+    ) -> list[float]:
+        equity = 1.0
+        trade_index = 0
+        active_trade: BacktestTrade | None = None
+        trade_start_equity = equity
+        daily_equity: dict[date, float] = {}
+
+        for candle in candles:
+            if (
+                active_trade is None
+                and trade_index < len(trades)
+                and candle.timestamp == trades[trade_index].entry_timestamp
+            ):
+                active_trade = trades[trade_index]
+                trade_start_equity = equity
+
+            if active_trade is not None:
+                if candle.timestamp >= active_trade.exit_timestamp:
+                    equity = trade_start_equity * (
+                        1.0 + active_trade.net_return_pct / 100.0
+                    )
+                    active_trade = None
+                    trade_index += 1
+                else:
+                    equity = (
+                        trade_start_equity
+                        * candle.close
+                        / active_trade.entry_price
+                        / (1.0 + self.fee_per_leg)
+                    )
+            daily_equity[candle.timestamp.date()] = equity
+
+        return [1.0, *(daily_equity[day] for day in sorted(daily_equity))]

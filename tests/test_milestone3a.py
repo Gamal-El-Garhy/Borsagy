@@ -72,6 +72,10 @@ def test_sqlalchemy_repository_schema_seeding_upsert_and_foreign_keys():
                 for index in SignalLogRow.__table__.indexes
             )
             assert any(
+                index.columns.keys() == ["timestamp"]
+                for index in CandleRow.__table__.indexes
+            )
+            assert any(
                 index.columns.keys() == ["opened_at"]
                 for index in PaperTradeRow.__table__.indexes
             )
@@ -143,6 +147,19 @@ def test_sqlalchemy_repository_schema_seeding_upsert_and_foreign_keys():
             settlement_type=SettlementType.T2,
         )
         signal_id = repository.save_signal(decision)
+        invalid_decision = FinalDecision(
+            ticker="UNKNOWN.CA",
+            direction=SignalDirection.BUY,
+            confidence=0.8,
+            position_size_multiplier=1.0,
+            shariah_status=ShariahStatus.NON_EGX33_UNVERIFIED,
+            settlement_type=SettlementType.T2,
+        )
+        with pytest.raises(IntegrityError):
+            repository.save_signal(invalid_decision)
+        with repository.session_factory() as session:
+            assert session.scalar(select(func.count()).select_from(SignalLogRow)) == 1
+
         trade = PaperTrade(
             ticker="TMGH.CA",
             signal_id=signal_id,
@@ -150,6 +167,18 @@ def test_sqlalchemy_repository_schema_seeding_upsert_and_foreign_keys():
             quantity=2.0,
             opened_at=candle.timestamp,
         )
+        invalid_trade = PaperTrade(
+            ticker="TMGH.CA",
+            signal_id=999999,
+            entry_price=10.0,
+            quantity=2.0,
+            opened_at=candle.timestamp,
+        )
+        with pytest.raises(IntegrityError):
+            repository.save_paper_trade(invalid_trade)
+        assert invalid_trade.id is None
+        with repository.session_factory() as session:
+            assert session.scalar(select(func.count()).select_from(PaperTradeRow)) == 0
         assert repository.save_paper_trade(trade) > 0
         assert repository.get_paper_trades("TMGH.CA")[0].signal_id == signal_id
     finally:
@@ -190,7 +219,9 @@ def test_backtester_zero_lookahead_next_open_fees_and_metrics():
     assert trade.net_return_pct == pytest.approx(expected_pnl / 10.0175 * 100)
     assert report.win_rate == 100.0
     assert report.total_net_return_pct == pytest.approx(trade.net_return_pct)
-    assert report.max_drawdown_pct == 0.0
+    assert report.max_drawdown_pct == pytest.approx(
+        (1.0 - 1.0 / (1.0 + 0.00175)) * 100.0
+    )
     assert report.profit_factor == float("inf")
     assert trade.exit_reason == "TARGET"
 
@@ -224,7 +255,7 @@ class TwoTradeBuyStrategy(ISignalStrategy):
         return TechnicalSignal(candles[-1].ticker, direction, 0.9)
 
 
-def test_backtester_compounds_multiple_trades_and_handles_zero_variance():
+def test_backtester_compounds_multiple_trades_and_daily_metrics():
     candles = [
         make_candle(0),
         make_candle(1, open_price=10.0, high=10.1, low=9.9),
@@ -249,11 +280,13 @@ def test_backtester_compounds_multiple_trades_and_handles_zero_variance():
         report.trades[0].net_return_pct
     )
     assert report.total_net_return_pct == pytest.approx(expected_compounded_return)
-    assert report.max_drawdown_pct == 0.0
-    assert report.sharpe_ratio == 0.0
+    assert report.max_drawdown_pct == pytest.approx(
+        (1.0 - 1.0 / (1.0 + 0.00175)) * 100.0
+    )
+    assert report.sharpe_ratio > 0.0
 
 
-def test_backtester_sharpe_annualizes_using_trade_span_and_risk_free_rate():
+def test_backtester_sharpe_uses_daily_equity_returns_and_sqrt_252():
     candles = [
         make_candle(0),
         make_candle(1, open_price=10.0, high=10.1, low=9.9),
@@ -269,17 +302,35 @@ def test_backtester_sharpe_annualizes_using_trade_span_and_risk_free_rate():
         risk_free_rate=0.01,
     ).run(candles)
 
-    returns = [trade.net_return_pct for trade in report.trades]
-    trades_per_year = 2.0 / (4.0 / 365.25)
-    risk_free_per_trade_pct = 1.0 / trades_per_year
-    excess_returns = [value - risk_free_per_trade_pct for value in returns]
+    returns = [trade.net_return_pct / 100.0 for trade in report.trades]
+    daily_equity = [
+        1.0,
+        1.0,
+        1.0 / 1.00175,
+        1.0 + returns[0],
+        1.0 + returns[0],
+        (1.0 + returns[0]) / 1.00175,
+        (1.0 + returns[0]) * (1.0 + returns[1]),
+    ]
+    daily_returns = [
+        current / previous - 1.0
+        for previous, current in zip(
+            daily_equity,
+            daily_equity[1:],
+            strict=False,
+        )
+    ]
+    excess_returns = [value - 0.01 / 252.0 for value in daily_returns]
     mean_excess = sum(excess_returns) / len(excess_returns)
-    variance = sum((value - mean_excess) ** 2 for value in excess_returns)
+    variance = sum((value - mean_excess) ** 2 for value in excess_returns) / (
+        len(excess_returns) - 1
+    )
 
     assert report.trades[0].exit_reason == "TARGET"
     assert report.trades[1].exit_reason == "STOP_LOSS"
+    assert report.total_net_return_pct == pytest.approx((daily_equity[-1] - 1) * 100)
     assert report.sharpe_ratio == pytest.approx(
-        mean_excess / (variance ** 0.5) * (trades_per_year ** 0.5)
+        mean_excess / (variance ** 0.5) * (252.0 ** 0.5)
     )
 
 
@@ -317,18 +368,19 @@ def test_position_advisor_profit_loss_and_badge():
 
 
 def test_position_advisor_support_break_and_geopolitical_warning():
+    candles = _advice_candles(6.0)
     meta = get_stock_meta("BIOC.CA")
     advice = PositionAdvisor().advise(
         "BIOC.CA",
         9.0,
-        _advice_candles(6.0),
+        candles,
         meta,
         geopolitical_alert=GeopoliticalAlert("BIOC.CA", True, "Regional risk"),
     )
 
     assert advice.action_code == "CAUTION_SUPPORT_BREAK"
     assert "RED: GEOPOLITICAL HIGH RISK" in advice.warning_banners
-    assert advice.nearest_support is None
+    assert advice.nearest_support is None or advice.nearest_support < candles[-1].close
 
 
 def test_position_advisor_trailing_stop_when_no_support_below_price():

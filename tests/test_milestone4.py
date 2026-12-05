@@ -157,3 +157,16 @@ def test_batch_scanner_concurrency_and_fault_isolation():
     assert result["failed"] == 1
     assert "BAD" in result["failures"]
     assert set(result["results"]) == {"A", "B", "C", "D"}
+
+
+def test_batch_scanner_times_out_slow_ticker_without_waiting_for_pool_shutdown():
+    def evaluate(ticker: str) -> str:
+        time.sleep(0.2)
+        return ticker
+
+    started = time.perf_counter()
+    result = BatchScanner(evaluate, timeout_seconds=0.02).scan(["SLOW"])
+
+    assert result["failed"] == 1
+    assert "TimeoutError" in result["failures"]["SLOW"]
+    assert time.perf_counter() - started < 0.15

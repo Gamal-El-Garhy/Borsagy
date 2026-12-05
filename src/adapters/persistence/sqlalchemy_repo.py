@@ -13,7 +13,7 @@ from .orm_models import Base, CandleRow, PaperTradeRow, SignalLogRow, StockRow
 
 
 class SqlAlchemyRepository(ICandleRepository, ISignalRepository, IPaperTradeRepository):
-    """SQLAlchemy persistence adapter for PostgreSQL and SQLite."""
+    """Persistence adapter whose operations each own a short-lived SQLAlchemy Session."""
 
     def __init__(
         self,

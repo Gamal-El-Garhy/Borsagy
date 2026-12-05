@@ -12,7 +12,13 @@ from ...domain.ports import IPaperTradeRepository
 from ...domain.watchlist import STARTER_TICKERS
 
 
+class PortfolioRowLimitError(ValueError):
+    """Raised when an import exceeds the supported number of rows."""
+
+
 class ExcelPortfolioAdapter:
+    MAX_IMPORT_ROWS = 1000
+    FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
     HEADER_ALIASES = {
         "ticker": "ticker",
         "symbol": "ticker",
@@ -45,6 +51,11 @@ class ExcelPortfolioAdapter:
                 raise ValueError("Portfolio import supports only .xlsx and .csv")
         except (BadZipFile, OSError, UnicodeDecodeError, pd.errors.ParserError) as exc:
             raise ValueError(f"Unable to parse portfolio file {file_name}") from exc
+
+        if len(frame.index) > self.MAX_IMPORT_ROWS:
+            raise PortfolioRowLimitError(
+                f"Portfolio import cannot exceed {self.MAX_IMPORT_ROWS} rows"
+            )
 
         renamed = {
             column: self.HEADER_ALIASES.get(str(column).strip().casefold())
@@ -119,6 +130,8 @@ class ExcelPortfolioAdapter:
             ],
             columns=["ticker", "quantity", "entry_price"],
         )
+        for column in frame.columns:
+            frame[column] = frame[column].map(self._sanitize_cell)
         if normalized_format == "csv":
             return (
                 frame.to_csv(index=False).encode("utf-8-sig"),
@@ -142,3 +155,9 @@ class ExcelPortfolioAdapter:
         if normalized not in STARTER_TICKERS:
             raise ValueError(f"Unsupported portfolio ticker: {ticker}")
         return normalized
+
+    @classmethod
+    def _sanitize_cell(cls, value: object) -> object:
+        if isinstance(value, str) and value.startswith(cls.FORMULA_PREFIXES):
+            return f"'{value}"
+        return value

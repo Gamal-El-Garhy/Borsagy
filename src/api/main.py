@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -9,13 +10,16 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
 from ..adapters.data.composite_provider import CompositeMarketDataProvider
 from ..adapters.data.egx_indices_adapter import EGXIndicesAdapter
-from ..adapters.data.excel_portfolio import ExcelPortfolioAdapter
+from ..adapters.data.excel_portfolio import (
+    ExcelPortfolioAdapter,
+    PortfolioRowLimitError,
+)
 from ..adapters.data.macro_news_adapter import MacroNewsAdapter
 from ..adapters.data.tradingview_adapter import TradingViewAdapter
 from ..adapters.data.yfinance_adapter import YFinanceAdapter
@@ -48,6 +52,9 @@ from ..strategies.higher_close_volume import HigherCloseVolumeStrategy
 from ..strategies.swing_retest import SwingRetestStrategy
 
 CAIRO_TZ = ZoneInfo("Africa/Cairo")
+MAX_TRACKED_RATE_LIMIT_CLIENTS = 5000
+RATE_LIMIT_CLEANUP_INTERVAL_SECONDS = 60.0
+MAX_PORTFOLIO_IMPORT_BYTES = 5 * 1024 * 1024
 
 
 @dataclass
@@ -250,31 +257,58 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         allow_origins=allowed_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH"],
-        allow_headers=["Content-Type", "Authorization"],
+        allow_headers=["Content-Type"],
     )
 
     rate_limit = int(os.getenv("API_RATE_LIMIT_PER_MINUTE", "120"))
-    request_counts: dict[tuple[str, int], int] = {}
+    request_counts: dict[str, tuple[int, int]] = {}
+    last_rate_limit_cleanup = time.monotonic()
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        logging.getLogger(__name__).error(
+            "Unhandled exception processing %s %s",
+            request.method,
+            request.url.path,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error"},
+        )
 
     @app.middleware("http")
     async def enforce_rate_limit(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        nonlocal last_rate_limit_cleanup
         if request.url.path == "/health":
             return await call_next(request)
         minute = int(time.time() // 60)
         client = request.client.host if request.client else "unknown"
-        key = (client, minute)
-        request_counts[key] = request_counts.get(key, 0) + 1
-        if request_counts[key] > rate_limit:
+        now = time.monotonic()
+        if now - last_rate_limit_cleanup >= RATE_LIMIT_CLEANUP_INTERVAL_SECONDS:
+            stale_clients = [
+                ip
+                for ip, (seen_minute, _) in request_counts.items()
+                if seen_minute < minute - 1
+            ]
+            for ip in stale_clients:
+                del request_counts[ip]
+            last_rate_limit_cleanup = now
+
+        prior_minute, prior_count = request_counts.get(client, (minute, 0))
+        count = prior_count + 1 if prior_minute == minute else 1
+        if client not in request_counts and len(request_counts) >= MAX_TRACKED_RATE_LIMIT_CLIENTS:
+            request_counts.pop(next(iter(request_counts)))
+        request_counts[client] = (minute, count)
+        if count > rate_limit:
             return Response(
                 content='{"detail":"Rate limit exceeded"}',
                 status_code=429,
                 media_type="application/json",
             )
-        for stale_key in [key for key in request_counts if key[1] < minute - 1]:
-            del request_counts[stale_key]
         return await call_next(request)
 
     @app.get("/health")
@@ -323,7 +357,6 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
     ) -> list[ScanResponse]:
         current_services: ApiServices = app.state.services
         start_value, end_value = _resolve_range(start, end, 365)
-        alerts = current_services.news_provider.fetch([], end_value)
         index_stocks = {stock.ticker: stock for stock in filter_stocks(index)}
         for ticker in current_services.indices_adapter.fetch(index):
             stock = get_stock_meta(ticker)
@@ -335,6 +368,8 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             for stock in index_stocks.values()
             if not shariah_only or stock.shariah_status == ShariahStatus.EGX33_VERIFIED
         ]
+        tickers = [stock.ticker for stock in scan_stocks]
+        alerts = current_services.news_provider.fetch(tickers, end_value)
 
         stocks_by_ticker = {stock.ticker: stock for stock in scan_stocks}
         market_data_provider = current_services.market_data
@@ -363,7 +398,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             return stock, candles, signal
 
         scanner = BatchScanner(evaluator=evaluate_ticker, max_workers=8)
-        scan_result = scanner.scan([stock.ticker for stock in scan_stocks])
+        scan_result = scanner.scan(tickers)
         results: list[ScanResponse] = []
         for stock in scan_stocks:
             evaluated = scan_result["results"].get(stock.ticker)
@@ -454,44 +489,77 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         timeframe: Literal["1d", "1h"] = "1d",
         start: datetime | None = None,
         end: datetime | None = None,
-    ) -> dict[str, list[dict[str, object]]]:
+        levels: Literal["nearest", "all"] = "nearest",
+    ) -> dict[str, object]:
         current_services: ApiServices = app.state.services
         meta = _get_stock(ticker)
         start_value, end_value = _resolve_range(start, end, 365)
-        candles_for_chart = list(
+        candles_for_chart = sorted(
             current_services.market_data.get_candles(
                 meta.ticker,
                 timeframe,
                 start_value,
                 end_value,
-            )
+            ),
+            key=lambda candle: candle.timestamp,
         )
         pivot_highs, pivot_lows = SwingRetestStrategy(lookback=2).get_pivots(
             candles_for_chart
         )
-        levels: list[dict[str, object]] = []
+        price_levels: list[PriceLevelResponse] = []
         for index, price in pivot_highs:
-            levels.append(
-                {
-                    "timestamp": candles_for_chart[index].timestamp,
-                    "price": price,
-                    "kind": "resistance",
-                }
+            price_levels.append(
+                PriceLevelResponse(
+                    timestamp=candles_for_chart[index].timestamp,
+                    price=price,
+                    kind="resistance",
+                )
             )
         for index, price in pivot_lows:
-            levels.append(
-                {
-                    "timestamp": candles_for_chart[index].timestamp,
-                    "price": price,
-                    "kind": "support",
-                }
+            price_levels.append(
+                PriceLevelResponse(
+                    timestamp=candles_for_chart[index].timestamp,
+                    price=price,
+                    kind="support",
+                )
             )
+        last_close = candles_for_chart[-1].close if candles_for_chart else None
+        supports = sorted(
+            (
+                level
+                for level in price_levels
+                if level.kind == "support"
+                and last_close is not None
+                and level.price < last_close
+            ),
+            key=lambda level: level.price,
+            reverse=True,
+        )[:2]
+        resistances = sorted(
+            (
+                level
+                for level in price_levels
+                if level.kind == "resistance"
+                and last_close is not None
+                and level.price > last_close
+            ),
+            key=lambda level: level.price,
+        )[:2]
+        nearest_supports = [level.model_dump(mode="json") for level in supports]
+        nearest_resistances = [level.model_dump(mode="json") for level in resistances]
+        visible_levels = (
+            price_levels if levels == "all" else [*supports, *resistances]
+        )
         return {
             "candles": [
                 _candle_response(candle).model_dump(mode="json")
                 for candle in candles_for_chart
             ],
-            "levels": levels,
+            "levels": [
+                level.model_dump(mode="json") for level in visible_levels
+            ],
+            "nearest_supports": nearest_supports,
+            "nearest_resistances": nearest_resistances,
         }
 
     @app.post("/advise", response_model=AdviceResponse)
@@ -622,12 +690,22 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         file: Annotated[UploadFile, File()],
     ) -> list[PaperTradeResponse]:
         current_services: ApiServices = app.state.services
-        content = await file.read()
+        content = await file.read(MAX_PORTFOLIO_IMPORT_BYTES + 1)
+        if len(content) > MAX_PORTFOLIO_IMPORT_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Portfolio upload exceeds the 5 MB limit",
+            )
         try:
             imported = current_services.excel_adapter.import_file(
                 file.filename or "portfolio.csv",
                 content,
             )
+        except PortfolioRowLimitError as exc:
+            raise HTTPException(
+                status_code=413,
+                detail="Portfolio import exceeds the 1,000-row limit",
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return [_paper_trade_response(trade) for trade in imported]

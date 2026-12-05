@@ -1,9 +1,11 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from src.adapters.data.excel_portfolio import ExcelPortfolioAdapter
 from src.adapters.notifications.telegram_bot import TelegramBotAdapter
@@ -63,12 +65,16 @@ class StaticMarketDataProvider(IMarketDataProvider):
         ]
 
 
-class TestNewsProvider(INewsProvider):
+class RecordingNewsProvider(INewsProvider):
+    def __init__(self) -> None:
+        self.topics: list[list[str]] = []
+
     def fetch(
         self,
         topics: list[str],
         as_of: datetime,
     ) -> list[GeopoliticalAlert]:
+        self.topics.append(topics)
         return [
             GeopoliticalAlert("TMGH.CA", True, "Regional risk"),
         ]
@@ -88,7 +94,7 @@ def build_test_services() -> tuple[ApiServices, StaticMarketDataProvider]:
     services = ApiServices(
         repository=repository,
         market_data=provider,
-        news_provider=TestNewsProvider(),
+        news_provider=RecordingNewsProvider(),
         strategy_engine=strategy_engine,
         pipeline_runner=PipelineRunner(),
         advisor=PositionAdvisor(),
@@ -109,6 +115,9 @@ def test_fastapi_endpoints_and_exact_backtest_slice():
         assert len(stocks) == 8
         assert stocks[0]["shariah_status"] == "EGX33_VERIFIED"
         assert len(client.get("/scan").json()) == 8
+        assert services.news_provider.topics[0] == [
+            stock.ticker for stock in STARTER_STOCKS
+        ]
 
         advice = client.post(
             "/advise",
@@ -200,6 +209,143 @@ def test_excel_portfolio_arabic_english_import_and_export_round_trip():
             ]
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t", "\r"])
+def test_excel_and_csv_exports_escape_formula_prefixes(prefix):
+    repository = SqlAlchemyRepository("sqlite:///:memory:")
+    adapter = ExcelPortfolioAdapter(repository)
+    trade = PaperTrade(
+        ticker=f"{prefix}1+1",
+        entry_price=100.0,
+        quantity=2.0,
+        opened_at=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    try:
+        csv_content, _, _ = adapter.export_file([trade], "csv")
+        csv_value = pd.read_csv(BytesIO(csv_content), encoding="utf-8-sig").loc[
+            0, "ticker"
+        ]
+        assert csv_value == f"'{trade.ticker}"
+
+        xlsx_content, _, _ = adapter.export_file([trade], "xlsx")
+        workbook = load_workbook(BytesIO(xlsx_content), data_only=False)
+        assert workbook["Portfolio"]["A2"].value == f"'{trade.ticker}"
+    finally:
+        repository.close()
+
+
+def test_portfolio_import_enforces_upload_and_row_limits():
+    services, _ = build_test_services()
+    client = TestClient(create_app(services))
+    try:
+        oversized = client.post(
+            "/portfolio/import",
+            files={
+                "file": (
+                    "large.csv",
+                    b"x" * (5 * 1024 * 1024 + 1),
+                    "text/csv",
+                )
+            },
+        )
+        assert oversized.status_code == 413
+
+        too_many_rows = (
+            b"ticker,quantity,entry_price\n"
+            + b"TMGH,1,100\n" * 1001
+        )
+        row_limit = client.post(
+            "/portfolio/import",
+            files={
+                "file": ("holdings.csv", too_many_rows, "text/csv"),
+            },
+        )
+        assert row_limit.status_code == 413
+        assert services.repository.get_paper_trades() == []
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_chart_data_nearest_levels_are_strict_and_closest_first():
+    services, provider = build_test_services()
+    now = datetime.now(UTC)
+    highs = [11, 12, 15, 12, 11, 12, 14, 12, 11, 12, 13]
+    lows = [9, 8, 7, 9, 10, 9, 8, 10, 11, 10, 10]
+    closes = [10, 10, 11, 10, 10, 10, 12, 10, 10, 11, 12.5]
+    provider.candles["TMGH.CA"] = [
+        Candle(
+            ticker="TMGH.CA",
+            timestamp=now - timedelta(days=len(highs) - index),
+            timeframe="1d",
+            open=close,
+            high=high,
+            low=low,
+            close=close,
+            volume=10000.0,
+        )
+        for index, (high, low, close) in enumerate(
+            zip(highs, lows, closes, strict=True)
+        )
+    ]
+    client = TestClient(create_app(services))
+    try:
+        response = client.get(
+            "/chart-data",
+            params={"ticker": "TMGH.CA", "levels": "nearest"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert [row["price"] for row in data["nearest_supports"]] == [8, 7]
+        assert [row["price"] for row in data["nearest_resistances"]] == [14, 15]
+        assert all(row["price"] < 12.5 for row in data["nearest_supports"])
+        assert all(row["price"] > 12.5 for row in data["nearest_resistances"])
+        assert len(data["levels"]) == 4
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_unexpected_api_errors_are_logged_and_return_generic_message(caplog):
+    services, _ = build_test_services()
+
+    class BrokenMarketDataProvider(IMarketDataProvider):
+        def get_candles(self, ticker, timeframe, start, end):
+            raise RuntimeError("private provider failure detail")
+
+    services.market_data = BrokenMarketDataProvider()
+    client = TestClient(create_app(services), raise_server_exceptions=False)
+    try:
+        with caplog.at_level(logging.ERROR):
+            response = client.get("/candles", params={"ticker": "TMGH.CA"})
+
+        assert response.status_code == 500
+        assert response.json() == {"detail": "Internal server error"}
+        assert "private provider failure detail" not in response.text
+        assert "private provider failure detail" in caplog.text
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
+
+
+def test_cors_does_not_allow_authorization_without_credentials():
+    services, _ = build_test_services()
+    client = TestClient(create_app(services))
+    try:
+        response = client.options(
+            "/health",
+            headers={
+                "Origin": "http://localhost:8501",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+
+        assert "authorization" not in response.headers.get(
+            "access-control-allow-headers",
+            "",
+        ).lower()
+        assert "access-control-allow-credentials" not in response.headers
+    finally:
+        services.repository.close()  # type: ignore[attr-defined]
 
 
 def test_portfolio_manager_concentration_shariah_and_geopolitical_warnings():
