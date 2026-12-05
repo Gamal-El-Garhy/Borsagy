@@ -105,9 +105,11 @@ class ExcelPortfolioAdapter:
         file_name: str,
         content: bytes,
         opened_at: datetime | None = None,
+        user_id: int | None = None,
     ) -> list[PaperTrade]:
         trades = self.parse_file(file_name, content, opened_at)
         for trade in trades:
+            trade.user_id = user_id
             self.repository.save_paper_trade(trade)
         return trades
 

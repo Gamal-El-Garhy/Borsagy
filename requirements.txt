@@ -1,10 +1,12 @@
 beautifulsoup4
+bcrypt
 fastapi
 httpx
 openpyxl
 pandas
 pandas-ta
 plotly
+PyJWT
 pytest
 python-multipart
 python-telegram-bot

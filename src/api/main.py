@@ -1,20 +1,22 @@
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from datetime import date, datetime, timedelta
+from typing import Annotated, Literal, cast
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 
 from ..adapters.data.composite_provider import CompositeMarketDataProvider
+from ..adapters.data.egx_flows_adapter import EGXFlowsAdapter
 from ..adapters.data.egx_indices_adapter import EGXIndicesAdapter
 from ..adapters.data.excel_portfolio import (
     ExcelPortfolioAdapter,
@@ -25,6 +27,14 @@ from ..adapters.data.tradingview_adapter import TradingViewAdapter
 from ..adapters.data.yfinance_adapter import YFinanceAdapter
 from ..adapters.persistence.sqlalchemy_repo import SqlAlchemyRepository
 from ..advisor.position_advisor import PositionAdvisor
+from ..auth.service import (
+    AuthConfigurationError,
+    AuthenticationError,
+    AuthService,
+    DuplicateEmailError,
+    InvalidCredentialsError,
+    SessionInvalidatedError,
+)
 from ..backtesting.engine import BacktestEngine
 from ..domain.models import (
     BacktestReport,
@@ -35,12 +45,21 @@ from ..domain.models import (
     SettlementType,
     ShariahStatus,
     SignalDirection,
+    StarredStock,
     StockMeta,
     TechnicalSignal,
+    User,
 )
-from ..domain.ports import IMarketDataProvider, INewsProvider, IPaperTradeRepository
+from ..domain.ports import (
+    IMarketDataProvider,
+    INewsProvider,
+    IPaperTradeRepository,
+    IStarredRepository,
+    IUserRepository,
+)
 from ..domain.watchlist import (
     ALL_STOCKS,
+    EGX30_TICKERS,
     filter_stocks,
     get_stock_meta,
 )
@@ -50,11 +69,13 @@ from ..portfolio.manager import PortfolioManager, PortfolioSummary
 from ..strategies.engine import StrategyEngine
 from ..strategies.higher_close_volume import HigherCloseVolumeStrategy
 from ..strategies.swing_retest import SwingRetestStrategy
+from .ttl_cache import TTLCache
 
 CAIRO_TZ = ZoneInfo("Africa/Cairo")
 MAX_TRACKED_RATE_LIMIT_CLIENTS = 5000
 RATE_LIMIT_CLEANUP_INTERVAL_SECONDS = 60.0
 MAX_PORTFOLIO_IMPORT_BYTES = 5 * 1024 * 1024
+IndexName = Literal["EGX30", "EGX70", "EGX33", "EGX100"]
 
 
 @dataclass
@@ -70,6 +91,17 @@ class ApiServices:
     excel_adapter: ExcelPortfolioAdapter
     settlement_types: dict[str, SettlementType]
     indices_adapter: EGXIndicesAdapter = field(default_factory=EGXIndicesAdapter)
+    flows_adapter: EGXFlowsAdapter = field(default_factory=EGXFlowsAdapter)
+    user_repository: IUserRepository | None = None
+    starred_repository: IStarredRepository | None = None
+    auth_service: AuthService | None = None
+
+
+@dataclass(frozen=True)
+class CachedResponse:
+    status_code: int
+    headers: tuple[tuple[str, str], ...]
+    content: bytes
 
 
 class StockResponse(BaseModel):
@@ -218,6 +250,56 @@ class PortfolioResponse(BaseModel):
     holdings: list[PortfolioHoldingResponse]
 
 
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(min_length=1, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AuthUserResponse(BaseModel):
+    id: int
+    email: str
+    full_name: str
+    role: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    user: AuthUserResponse
+
+
+class StarredStockResponse(BaseModel):
+    ticker: str
+    name_ar: str
+    name_en: str
+
+
+class StarredScanResponse(StarredStockResponse):
+    current_price_egp: float | None
+    daily_change_pct: float | None
+    status: SignalDirection
+
+
+class IndexBreadthResponse(BaseModel):
+    index: IndexName
+    advancers: int
+    decliners: int
+    unchanged: int
+    total: int
+
+
+class IndicesSummaryResponse(BaseModel):
+    generated_at: datetime
+    indices: list[IndexBreadthResponse]
+    flows: dict[str, object]
+
+
 def build_services() -> ApiServices:
     load_dotenv()
     repository = SqlAlchemyRepository()
@@ -238,26 +320,50 @@ def build_services() -> ApiServices:
         excel_adapter=ExcelPortfolioAdapter(repository),
         settlement_types={stock.ticker: SettlementType.T2 for stock in ALL_STOCKS},
         indices_adapter=EGXIndicesAdapter(),
+        flows_adapter=EGXFlowsAdapter(),
+        user_repository=repository,
+        starred_repository=repository,
     )
 
 
 def create_app(services: ApiServices | None = None) -> FastAPI:
     app = FastAPI(title="Borsagy API", version="1.0.0")
     app.state.services = services or build_services()
+    current_services: ApiServices = app.state.services
+    user_repository = current_services.user_repository
+    if user_repository is None and isinstance(current_services.repository, IUserRepository):
+        user_repository = current_services.repository
+    starred_repository = current_services.starred_repository
+    if starred_repository is None and isinstance(
+        current_services.repository,
+        IStarredRepository,
+    ):
+        starred_repository = current_services.repository
+    auth_service = current_services.auth_service
+    if auth_service is None and user_repository is not None:
+        auth_service = AuthService(user_repository)
+    app.state.auth_service = auth_service
+    app.state.user_repository = user_repository
+    app.state.starred_repository = starred_repository
+    bearer_scheme = HTTPBearer(auto_error=False)
+    response_cache = TTLCache(ttl_seconds=180.0)
     allowed_origins = [
         origin.strip()
         for origin in os.getenv(
             "CORS_ALLOWED_ORIGINS",
-            "http://localhost:8501,http://127.0.0.1:8501",
+            (
+                "http://localhost:8501,http://127.0.0.1:8501,"
+                "http://localhost:3000,http://127.0.0.1:3000"
+            ),
         ).split(",")
         if origin.strip()
     ]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH"],
-        allow_headers=["Content-Type"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     rate_limit = int(os.getenv("API_RATE_LIMIT_PER_MINUTE", "120"))
@@ -309,7 +415,312 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
                 status_code=429,
                 media_type="application/json",
             )
-        return await call_next(request)
+        cacheable = (
+            request.method == "GET"
+            and request.url.path in {"/scan", "/chart-data", "/indices/summary"}
+        )
+        cache_key = (
+            request.url.path,
+            request.headers.get("origin", ""),
+            tuple(
+                sorted(
+                    (key, value)
+                    for key, value in request.query_params.multi_items()
+                    if key != "refresh"
+                )
+            ),
+        )
+        refresh = request.query_params.get("refresh", "").casefold() == "true"
+        if cacheable and not refresh:
+            cached = response_cache.get(cache_key)
+            if isinstance(cached, CachedResponse):
+                return Response(
+                    content=cached.content,
+                    status_code=cached.status_code,
+                    headers=dict(cached.headers),
+                )
+
+        response = await call_next(request)
+        if cacheable and response.status_code == 200:
+            body_iterator = getattr(response, "body_iterator", None)
+            if body_iterator is not None:
+                body = b"".join(
+                    [
+                        chunk
+                        async for chunk in cast(
+                            AsyncIterator[bytes],
+                            body_iterator,
+                        )
+                    ]
+                )
+            else:
+                response_body = getattr(response, "body", b"")
+                body = (
+                    response_body
+                    if isinstance(response_body, bytes)
+                    else bytes(response_body)
+                )
+            headers = tuple(
+                (key, value)
+                for key, value in response.headers.items()
+                if key.casefold() not in {"content-length", "transfer-encoding"}
+            )
+            response_cache.set(
+                cache_key,
+                CachedResponse(response.status_code, headers, body),
+            )
+            return Response(
+                content=body,
+                status_code=response.status_code,
+                headers=dict(headers),
+            )
+        return response
+
+    def require_auth_service() -> AuthService:
+        current_auth_service: AuthService | None = app.state.auth_service
+        if current_auth_service is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication storage is unavailable",
+            )
+        return current_auth_service
+
+    def require_starred_repository() -> IStarredRepository:
+        current_repository: IStarredRepository | None = app.state.starred_repository
+        if current_repository is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Starred watchlist storage is unavailable",
+            )
+        return current_repository
+
+    def require_user(
+        credentials: Annotated[
+            HTTPAuthorizationCredentials | None,
+            Depends(bearer_scheme),
+        ],
+    ) -> User:
+        if credentials is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Bearer token required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        service = require_auth_service()
+        try:
+            return service.authenticate(credentials.credentials)
+        except AuthConfigurationError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication is not configured",
+            ) from exc
+        except SessionInvalidatedError as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="Session invalidated: logged in from another device",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+        except AuthenticationError as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired token",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+
+    def require_user_id(user: User) -> int:
+        if user.id is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return user.id
+
+    @app.post(
+        "/auth/register",
+        response_model=AuthUserResponse,
+        status_code=201,
+    )
+    def register(request: RegisterRequest) -> AuthUserResponse:
+        try:
+            user = require_auth_service().register(
+                request.email,
+                request.password,
+                request.full_name,
+            )
+        except DuplicateEmailError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _auth_user_response(user)
+
+    @app.post("/auth/login", response_model=LoginResponse)
+    def login(request: LoginRequest) -> LoginResponse:
+        try:
+            user, token = require_auth_service().login(
+                request.email,
+                request.password,
+            )
+        except AuthConfigurationError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication is not configured",
+            ) from exc
+        except InvalidCredentialsError as exc:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid email or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
+        return LoginResponse(
+            access_token=token,
+            user=_auth_user_response(user),
+        )
+
+    @app.post("/auth/logout")
+    def logout(user: Annotated[User, Depends(require_user)]) -> dict[str, str]:
+        require_auth_service().logout(user)
+        return {"status": "logged out"}
+
+    @app.get("/auth/me", response_model=AuthUserResponse)
+    def auth_me(user: Annotated[User, Depends(require_user)]) -> AuthUserResponse:
+        return _auth_user_response(user)
+
+    @app.get(
+        "/watchlist/starred",
+        response_model=list[StarredStockResponse],
+    )
+    def get_starred(
+        user: Annotated[User, Depends(require_user)],
+    ) -> list[StarredStockResponse]:
+        user_id = require_user_id(user)
+        return [
+            _starred_stock_response(stock)
+            for stock in require_starred_repository().get_starred_stocks(user_id)
+        ]
+
+    @app.post(
+        "/watchlist/starred/{ticker}",
+        response_model=StarredStockResponse,
+        status_code=201,
+    )
+    def add_starred(
+        ticker: str,
+        user: Annotated[User, Depends(require_user)],
+    ) -> StarredStockResponse:
+        user_id = require_user_id(user)
+        meta = _get_stock(ticker)
+        stock = require_starred_repository().add_starred_stock(user_id, meta.ticker)
+        return _starred_stock_response(stock)
+
+    @app.delete("/watchlist/starred/{ticker}", status_code=204)
+    def delete_starred(
+        ticker: str,
+        user: Annotated[User, Depends(require_user)],
+    ) -> Response:
+        user_id = require_user_id(user)
+        meta = _get_stock(ticker)
+        require_starred_repository().remove_starred_stock(user_id, meta.ticker)
+        return Response(status_code=204)
+
+    @app.get(
+        "/watchlist/starred/scan",
+        response_model=list[StarredScanResponse],
+    )
+    def scan_starred(
+        user: Annotated[User, Depends(require_user)],
+    ) -> list[StarredScanResponse]:
+        user_id = require_user_id(user)
+        current_services: ApiServices = app.state.services
+        starred = list(require_starred_repository().get_starred_stocks(user_id))
+        if not starred:
+            return []
+        stocks_by_ticker = {
+            stock.ticker: _get_stock(stock.ticker)
+            for stock in starred
+        }
+        tickers = list(stocks_by_ticker)
+        start_value, end_value = _resolve_range(None, None, 365)
+        alerts = current_services.news_provider.fetch(tickers, end_value)
+
+        def evaluate_ticker(
+            ticker: str,
+        ) -> tuple[list[Candle], TechnicalSignal]:
+            candles_for_ticker = list(
+                current_services.market_data.get_candles(
+                    ticker,
+                    "1d",
+                    start_value,
+                    end_value,
+                )
+            )
+            signal = current_services.strategy_engine.evaluate(candles_for_ticker)
+            if not signal.ticker:
+                signal = TechnicalSignal(
+                    ticker,
+                    SignalDirection.HOLD,
+                    0.0,
+                    "No candles available",
+                )
+            return candles_for_ticker, signal
+
+        scan_results = BatchScanner(evaluate_ticker, max_workers=8).scan(tickers)
+        responses: list[StarredScanResponse] = []
+        for ticker in tickers:
+            evaluation = scan_results["results"].get(ticker)
+            stock = stocks_by_ticker[ticker]
+            if evaluation is None:
+                responses.append(
+                    StarredScanResponse(
+                        ticker=ticker,
+                        name_ar=stock.name_ar or ticker,
+                        name_en=stock.name_en or ticker,
+                        current_price_egp=None,
+                        daily_change_pct=None,
+                        status=SignalDirection.HOLD,
+                    )
+                )
+                continue
+            candles_for_ticker, signal = evaluation
+            alert = next(
+                (item for item in alerts if item.ticker == ticker),
+                None,
+            )
+            decision = current_services.pipeline_runner.run(
+                current_services.pipeline_runner.create_context(
+                    candles_for_ticker,
+                    stock,
+                    signal,
+                    alert,
+                )
+            ).to_final_decision()
+            ordered_candles = sorted(
+                candles_for_ticker,
+                key=lambda candle: candle.timestamp,
+            )
+            current_price = (
+                ordered_candles[-1].close if ordered_candles else None
+            )
+            daily_change_pct = None
+            if len(ordered_candles) > 1:
+                prior_close = ordered_candles[-2].close
+                if prior_close > 0:
+                    daily_change_pct = (
+                        (ordered_candles[-1].close - prior_close)
+                        / prior_close
+                        * 100.0
+                    )
+            responses.append(
+                StarredScanResponse(
+                    ticker=ticker,
+                    name_ar=stock.name_ar or ticker,
+                    name_en=stock.name_en or ticker,
+                    current_price_egp=current_price,
+                    daily_change_pct=daily_change_pct,
+                    status=decision.direction,
+                )
+            )
+        return responses
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -354,6 +765,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         end: datetime | None = None,
         index: Literal["STARTER8", "EGX30", "EGX33", "EGX70", "EGX100"] = "STARTER8",
         shariah_only: bool = False,
+        refresh: bool = False,
     ) -> list[ScanResponse]:
         current_services: ApiServices = app.state.services
         start_value, end_value = _resolve_range(start, end, 365)
@@ -446,6 +858,37 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             )
         return results
 
+    @app.get("/indices/summary", response_model=IndicesSummaryResponse)
+    def indices_summary(refresh: bool = False) -> IndicesSummaryResponse:
+        breadth: list[IndexBreadthResponse] = []
+        indices: tuple[IndexName, ...] = ("EGX30", "EGX70", "EGX33", "EGX100")
+        for index in indices:
+            index_results = scan(index=index)
+            breadth.append(
+                IndexBreadthResponse(
+                    index=index,
+                    advancers=sum(
+                        result.direction == SignalDirection.BUY
+                        for result in index_results
+                    ),
+                    decliners=sum(
+                        result.direction == SignalDirection.SELL
+                        for result in index_results
+                    ),
+                    unchanged=sum(
+                        result.direction == SignalDirection.HOLD
+                        for result in index_results
+                    ),
+                    total=len(index_results),
+                )
+            )
+        current_services: ApiServices = app.state.services
+        return IndicesSummaryResponse(
+            generated_at=datetime.now(CAIRO_TZ),
+            indices=breadth,
+            flows=current_services.flows_adapter.fetch(),
+        )
+
     @app.get("/candles", response_model=list[CandleResponse])
     def candles(
         ticker: str,
@@ -490,6 +933,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         start: datetime | None = None,
         end: datetime | None = None,
         levels: Literal["nearest", "all"] = "nearest",
+        refresh: bool = False,
     ) -> dict[str, object]:
         current_services: ApiServices = app.state.services
         meta = _get_stock(ticker)
@@ -550,6 +994,17 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         visible_levels = (
             price_levels if levels == "all" else [*supports, *resistances]
         )
+        benchmark_results = BatchScanner(
+            evaluator=lambda benchmark_ticker: list(
+                current_services.market_data.get_candles(
+                    benchmark_ticker,
+                    timeframe,
+                    start_value,
+                    end_value,
+                )
+            ),
+            max_workers=8,
+        ).scan(EGX30_TICKERS)
         return {
             "candles": [
                 _candle_response(candle).model_dump(mode="json")
@@ -560,6 +1015,12 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             ],
             "nearest_supports": nearest_supports,
             "nearest_resistances": nearest_resistances,
+            "rsi_14": _rsi_series(candles_for_chart),
+            "egx30_relative": _egx30_relative_series(
+                candles_for_chart,
+                benchmark_results["results"],
+                timeframe,
+            ),
         }
 
     @app.post("/advise", response_model=AdviceResponse)
@@ -609,9 +1070,13 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         return _backtest_response(meta.ticker, start_value, end_value, report)
 
     @app.get("/portfolio", response_model=PortfolioResponse)
-    def portfolio() -> PortfolioResponse:
+    def portfolio(
+        user: Annotated[User, Depends(require_user)],
+    ) -> PortfolioResponse:
         current_services: ApiServices = app.state.services
-        trades = list(current_services.repository.get_paper_trades())
+        trades = list(
+            current_services.repository.get_user_paper_trades(require_user_id(user))
+        )
         open_tickers = sorted({trade.ticker for trade in trades if trade.status == "OPEN"})
         now = datetime.now(CAIRO_TZ)
         current_prices = _latest_prices(
@@ -634,7 +1099,10 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
         return _portfolio_response(summary)
 
     @app.post("/portfolio", response_model=PaperTradeResponse, status_code=201)
-    def add_portfolio_position(request: AddPositionRequest) -> PaperTradeResponse:
+    def add_portfolio_position(
+        request: AddPositionRequest,
+        user: Annotated[User, Depends(require_user)],
+    ) -> PaperTradeResponse:
         current_services: ApiServices = app.state.services
         meta = _get_stock(request.ticker)
         trade = PaperTrade(
@@ -642,6 +1110,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             entry_price=request.entry_price,
             quantity=request.quantity,
             opened_at=datetime.now(CAIRO_TZ),
+            user_id=require_user_id(user),
         )
         current_services.repository.save_paper_trade(trade)
         return _paper_trade_response(trade)
@@ -652,13 +1121,16 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
     )
     def close_portfolio_position(
         trade_id: int,
+        user: Annotated[User, Depends(require_user)],
         request: ClosePositionRequest | None = None,
     ) -> PaperTradeResponse:
         current_services: ApiServices = app.state.services
         trade = next(
             (
                 item
-                for item in current_services.repository.get_paper_trades()
+                for item in current_services.repository.get_user_paper_trades(
+                    require_user_id(user)
+                )
                 if item.id == trade_id
             ),
             None,
@@ -688,6 +1160,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
     @app.post("/portfolio/import", response_model=list[PaperTradeResponse])
     async def import_portfolio(
         file: Annotated[UploadFile, File()],
+        user: Annotated[User, Depends(require_user)],
     ) -> list[PaperTradeResponse]:
         current_services: ApiServices = app.state.services
         content = await file.read(MAX_PORTFOLIO_IMPORT_BYTES + 1)
@@ -700,6 +1173,7 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
             imported = current_services.excel_adapter.import_file(
                 file.filename or "portfolio.csv",
                 content,
+                user_id=require_user_id(user),
             )
         except PortfolioRowLimitError as exc:
             raise HTTPException(
@@ -712,12 +1186,15 @@ def create_app(services: ApiServices | None = None) -> FastAPI:
 
     @app.get("/portfolio/export")
     def export_portfolio(
+        user: Annotated[User, Depends(require_user)],
         format: Literal["xlsx", "csv"] = Query(default="xlsx"),
     ) -> Response:
         current_services: ApiServices = app.state.services
         open_holdings = [
             trade
-            for trade in current_services.repository.get_paper_trades()
+            for trade in current_services.repository.get_user_paper_trades(
+                require_user_id(user)
+            )
             if trade.status == "OPEN"
         ]
         content, media_type, file_name = current_services.excel_adapter.export_file(
@@ -779,6 +1256,93 @@ def _latest_prices(
             latest = max(candles_for_ticker, key=lambda candle: candle.timestamp)
             prices[ticker] = latest.close
     return prices
+
+
+def _rsi_series(
+    candles: Sequence[Candle],
+    period: int = 14,
+) -> list[dict[str, datetime | float | None]]:
+    values: list[float | None] = [None] * len(candles)
+    if len(candles) > period:
+        changes = [
+            candles[index].close - candles[index - 1].close
+            for index in range(1, len(candles))
+        ]
+        gains = [max(change, 0.0) for change in changes]
+        losses = [max(-change, 0.0) for change in changes]
+        average_gain = sum(gains[:period]) / period
+        average_loss = sum(losses[:period]) / period
+        values[period] = _rsi_value(average_gain, average_loss)
+        for index in range(period + 1, len(candles)):
+            average_gain = (
+                average_gain * (period - 1) + gains[index - 1]
+            ) / period
+            average_loss = (
+                average_loss * (period - 1) + losses[index - 1]
+            ) / period
+            values[index] = _rsi_value(average_gain, average_loss)
+    return [
+        {"timestamp": candle.timestamp, "value": value}
+        for candle, value in zip(candles, values, strict=True)
+    ]
+
+
+def _rsi_value(average_gain: float, average_loss: float) -> float:
+    if average_gain == 0 and average_loss == 0:
+        return 50.0
+    if average_loss == 0:
+        return 100.0
+    if average_gain == 0:
+        return 0.0
+    relative_strength = average_gain / average_loss
+    return 100.0 - 100.0 / (1.0 + relative_strength)
+
+
+def _egx30_relative_series(
+    candles: Sequence[Candle],
+    benchmark_candles: dict[str, Sequence[Candle]],
+    timeframe: str,
+) -> list[dict[str, datetime | float | None]]:
+    benchmark_returns: dict[date | datetime, list[float]] = {}
+    for history in benchmark_candles.values():
+        ordered = sorted(history, key=lambda candle: candle.timestamp)
+        valid = [candle for candle in ordered if candle.close > 0]
+        if not valid:
+            continue
+        initial_price = valid[0].close
+        for candle in valid:
+            key = _chart_period_key(candle.timestamp, timeframe)
+            benchmark_returns.setdefault(key, []).append(
+                (candle.close / initial_price - 1.0) * 100.0
+            )
+
+    if not candles or candles[0].close <= 0:
+        return [
+            {"timestamp": candle.timestamp, "relative_pct": None}
+            for candle in candles
+        ]
+
+    initial_price = candles[0].close
+    relative: list[dict[str, datetime | float | None]] = []
+    for candle in candles:
+        returns = benchmark_returns.get(
+            _chart_period_key(candle.timestamp, timeframe),
+            [],
+        )
+        benchmark_return = sum(returns) / len(returns) if returns else None
+        relative_pct = (
+            (candle.close / initial_price - 1.0) * 100.0 - benchmark_return
+            if benchmark_return is not None
+            else None
+        )
+        relative.append(
+            {"timestamp": candle.timestamp, "relative_pct": relative_pct}
+        )
+    return relative
+
+
+def _chart_period_key(timestamp: datetime, timeframe: str) -> date | datetime:
+    return timestamp.date() if timeframe == "1d" else timestamp
 
 
 def _candle_response(candle: Candle) -> CandleResponse:
@@ -860,6 +1424,26 @@ def _paper_trade_response(trade: PaperTrade) -> PaperTradeResponse:
         exit_price=trade.exit_price,
         net_pnl_egp=trade.net_pnl_egp,
         net_pnl_pct=trade.net_pnl_pct,
+    )
+
+
+def _auth_user_response(user: User) -> AuthUserResponse:
+    if user.id is None:
+        raise ValueError("Persisted users must have an identifier")
+    return AuthUserResponse(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+    )
+
+
+def _starred_stock_response(stock: StarredStock) -> StarredStockResponse:
+    meta = get_stock_meta(stock.ticker)
+    return StarredStockResponse(
+        ticker=meta.ticker,
+        name_ar=meta.name_ar or meta.ticker,
+        name_en=meta.name_en or meta.ticker,
     )
 
 

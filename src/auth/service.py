@@ -1,0 +1,159 @@
+import os
+import re
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import bcrypt
+import jwt
+
+from ..domain.models import User
+from ..domain.ports import IUserRepository
+
+
+class AuthenticationError(Exception):
+    """Base class for expected authentication failures."""
+
+
+class InvalidCredentialsError(AuthenticationError):
+    """Raised when an email/password pair cannot be authenticated."""
+
+
+class InvalidAccessTokenError(AuthenticationError):
+    """Raised when an access token is invalid, expired, or logged out."""
+
+
+class SessionInvalidatedError(InvalidAccessTokenError):
+    """Raised when a newer login replaced the token's active session."""
+
+
+class DuplicateEmailError(AuthenticationError):
+    """Raised when registration uses an email already in the repository."""
+
+
+class AuthConfigurationError(RuntimeError):
+    """Raised when JWT signing is attempted without a configured secret."""
+
+
+class AuthService:
+    TOKEN_LIFETIME = timedelta(hours=12)
+    EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+    def __init__(
+        self,
+        repository: IUserRepository,
+        secret_key: str | None = None,
+    ) -> None:
+        self.repository = repository
+        self.secret_key = secret_key
+
+    def register(self, email: str, password: str, full_name: str) -> User:
+        normalized_email = email.strip().casefold()
+        normalized_name = full_name.strip()
+        password_bytes = password.encode("utf-8")
+        if not self.EMAIL_PATTERN.fullmatch(normalized_email):
+            raise ValueError("A valid email address is required")
+        if not normalized_name or len(normalized_name) > 128:
+            raise ValueError("Full name must be between 1 and 128 characters")
+        if not 8 <= len(password_bytes) <= 72:
+            raise ValueError("Password must contain 8 to 72 UTF-8 bytes")
+        password_hash = bcrypt.hashpw(password_bytes, bcrypt.gensalt()).decode("ascii")
+        try:
+            return self.repository.create_user(
+                User(
+                    email=normalized_email,
+                    password_hash=password_hash,
+                    full_name=normalized_name,
+                )
+            )
+        except ValueError as exc:
+            if "email" in str(exc).casefold():
+                raise DuplicateEmailError("Email already registered") from exc
+            raise
+
+    def login(self, email: str, password: str) -> tuple[User, str]:
+        normalized_email = email.strip().casefold()
+        user = self.repository.get_user_by_email(normalized_email)
+        password_bytes = password.encode("utf-8")
+        if (
+            user is None
+            or len(password_bytes) > 72
+            or not self._password_matches(password_bytes, user.password_hash)
+        ):
+            raise InvalidCredentialsError("Invalid email or password")
+        if user.id is None:
+            raise InvalidCredentialsError("Invalid email or password")
+
+        secret_key = self._secret_key()
+        session_id = uuid4().hex
+        self.repository.set_active_session(user.id, session_id)
+        now = datetime.now(UTC)
+        token = jwt.encode(
+            {
+                "sub": str(user.id),
+                "sid": session_id,
+                "iat": now,
+                "exp": now + self.TOKEN_LIFETIME,
+            },
+            secret_key,
+            algorithm="HS256",
+        )
+        return (
+            User(
+                id=user.id,
+                email=user.email,
+                password_hash=user.password_hash,
+                full_name=user.full_name,
+                role=user.role,
+                active_session_id=session_id,
+                created_at=user.created_at,
+            ),
+            token,
+        )
+
+    def authenticate(self, token: str) -> User:
+        try:
+            claims = jwt.decode(
+                token,
+                self._secret_key(),
+                algorithms=["HS256"],
+                options={"require": ["sub", "sid", "exp"]},
+            )
+            user_id = int(claims["sub"])
+            session_id = claims["sid"]
+        except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
+            raise InvalidAccessTokenError("Invalid or expired token") from exc
+
+        user = self.repository.get_user_by_id(user_id)
+        if user is None:
+            raise InvalidAccessTokenError("Invalid or expired token")
+        if not isinstance(session_id, str) or not session_id:
+            raise InvalidAccessTokenError("Invalid or expired token")
+        if user.active_session_id is None:
+            raise InvalidAccessTokenError("Session is no longer active")
+        if session_id != user.active_session_id:
+            raise SessionInvalidatedError(
+                "Session invalidated: logged in from another device"
+            )
+        return user
+
+    def logout(self, user: User) -> None:
+        if user.id is None:
+            raise InvalidAccessTokenError("Invalid or expired token")
+        self.repository.set_active_session(user.id, None)
+
+    @staticmethod
+    def _password_matches(password: bytes, stored_hash: str) -> bool:
+        try:
+            return bcrypt.checkpw(password, stored_hash.encode("ascii"))
+        except (ValueError, TypeError):
+            return False
+
+    def _secret_key(self) -> str:
+        secret = self.secret_key
+        if secret is None:
+            secret = os.environ.get("JWT_SECRET_KEY", "")
+        if len(secret.encode("utf-8")) < 32:
+            raise AuthConfigurationError(
+                "JWT_SECRET_KEY must contain at least 32 bytes"
+            )
+        return secret

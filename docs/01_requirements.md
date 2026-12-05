@@ -126,10 +126,12 @@ The API includes:
 - `POST /advise` and `POST /backtest`; backtests use the exact inclusive `start` and `end` candle slice requested.
 - `GET /portfolio`, `POST /portfolio`, `PATCH /portfolio/{trade_id}/close`, `POST /portfolio/import`, and `GET /portfolio/export`.
 
-### 3.8 Bilingual Web Dashboard
+### 3.8 Bilingual Web Dashboards
 
-The Streamlit dashboard shall support Arabic (`AR`) and English (`EN`) and switch between Investor and Pro Analyst modes.
+The Next.js App Router frontend and Streamlit MVP dashboard shall support Arabic (`AR`) and English (`EN`) and switch between Investor and Pro Analyst modes. Both are API clients; domain calculations remain in the backend.
 
+- The Next.js frontend uses TypeScript, Tailwind CSS, and TradingView Lightweight Charts. Its Investor and Pro Analyst views call the FastAPI endpoints for advice, portfolio operations, nearest chart levels, and date-sliced backtests.
+- The Streamlit dashboard remains available as the MVP client and follows the same API/core ownership boundary.
 - Investor Mode presents the “I hold a stock, what should I do?” advisor flow, all eight watchlist badges, red geopolitical warnings, and a concise portfolio summary.
 - Pro Analyst Mode provides interactive Plotly candlestick and volume charts, range slider and `1M`/`3M`/`6M`/`1Y`/`3Y` range controls, and visible swing support/resistance levels.
 - A date-range slicer reruns a backtest on the exact selected candle slice and displays Win Rate, Net Return, Maximum Drawdown, Sharpe Ratio, Profit Factor, trade history, and CSV export.
@@ -148,6 +150,8 @@ The MVP shall use:
 
 - Python 3.12.
 - FastAPI for the REST API.
+- Next.js App Router, TypeScript, and Tailwind CSS for the browser frontend.
+- TradingView Lightweight Charts for the Next.js candlestick and volume chart.
 - pandas and pandas-ta for analytics and price-action indicators.
 - Plotly for interactive financial charts and portfolio allocation charts.
 - openpyxl for `.xlsx` portfolio import/export.

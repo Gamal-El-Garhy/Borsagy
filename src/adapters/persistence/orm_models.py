@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import (
     Float,
@@ -14,6 +14,27 @@ class Base(DeclarativeBase):
     pass
 
 
+class UserRow(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
+    active_session_id: Mapped[str | None] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    paper_trades: Mapped[list["PaperTradeRow"]] = relationship(back_populates="user")
+    starred_stocks: Mapped[list["StarredStockRow"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+
 class StockRow(Base):
     __tablename__ = "stocks"
 
@@ -27,6 +48,34 @@ class StockRow(Base):
     candles: Mapped[list["CandleRow"]] = relationship(back_populates="stock")
     signal_logs: Mapped[list["SignalLogRow"]] = relationship(back_populates="stock")
     paper_trades: Mapped[list["PaperTradeRow"]] = relationship(back_populates="stock")
+    starred_stocks: Mapped[list["StarredStockRow"]] = relationship(
+        back_populates="stock",
+    )
+
+
+class StarredStockRow(Base):
+    __tablename__ = "starred_stocks"
+    __table_args__ = (
+        UniqueConstraint("user_id", "ticker", name="uq_starred_user_ticker"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+    ticker: Mapped[str] = mapped_column(
+        ForeignKey("stocks.ticker"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    user: Mapped[UserRow] = relationship(back_populates="starred_stocks")
+    stock: Mapped[StockRow] = relationship(back_populates="starred_stocks")
 
 
 class CandleRow(Base):
@@ -76,6 +125,11 @@ class PaperTradeRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     ticker: Mapped[str] = mapped_column(ForeignKey("stocks.ticker"), nullable=False)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=True,
+        index=True,
+    )
     signal_id: Mapped[int | None] = mapped_column(ForeignKey("signal_logs.id"))
     entry_price: Mapped[float] = mapped_column(Float, nullable=False)
     quantity: Mapped[float] = mapped_column(Float, nullable=False)
@@ -87,3 +141,4 @@ class PaperTradeRow(Base):
 
     stock: Mapped[StockRow] = relationship(back_populates="paper_trades")
     signal: Mapped[SignalLogRow | None] = relationship(back_populates="paper_trades")
+    user: Mapped[UserRow | None] = relationship(back_populates="paper_trades")

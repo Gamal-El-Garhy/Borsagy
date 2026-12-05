@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 
@@ -110,6 +110,26 @@ class PaperTrade:
     exit_price: float | None = None
     net_pnl_egp: float | None = None
     net_pnl_pct: float | None = None
+    user_id: int | None = None
+
+
+@dataclass(frozen=True)
+class User:
+    email: str
+    password_hash: str
+    full_name: str
+    role: str = "user"
+    id: int | None = None
+    active_session_id: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass(frozen=True)
+class StarredStock:
+    user_id: int
+    ticker: str
+    id: int | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass(frozen=True)

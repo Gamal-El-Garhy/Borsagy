@@ -11,6 +11,7 @@ This document defines the source layout, SOLID boundaries, core patterns, public
 ```text
 src/
   domain/                      # entities, value objects, EGX rules, P&L facts
+  auth/                         # password/JWT service and active-session enforcement
   core/                        # in-process EventBus and core-only composition types
   strategies/                  # sample ISignalStrategy classes (public)
   pipeline/                    # IPipelineStage chain
@@ -30,13 +31,14 @@ config/
 | Path | Responsibility |
 | --- | --- |
 | `src/domain/` | Candles, swings, ranges, settlement class, fee-netted P&L, badge enum, confidence, decisions |
+| `src/auth/` | Password hashing, JWT issue/validation, and active-session enforcement through user repository ports |
 | `src/core/` | In-process `EventBus` and core-only shared types. No HTTP, vendor, database, UI, or notification imports |
 | `src/strategies/` | Pluggable price-action strategies. Sample strategies live here and stay free of secret weights |
 | `src/pipeline/` | Chain of Responsibility: data sanity, market rules, Shariah tag, geopolitics multiplier, fees and net P&L |
 | `src/portfolio/` | Pure portfolio valuation, fee-netted P&L, Shariah/sector allocation, and concentration warnings |
 | `src/agents/` | Technical readout, Shariah tagger, geopolitical and macro scoring |
 | `src/adapters/data/` | `YFinanceAdapter`, `MacroNewsAdapter`, Excel import/export, EGX disclosures, and the EGX calendar |
-| `src/adapters/persistence/` | SQLAlchemy implementation of candle, signal, and paper-trade repository ports |
+| `src/adapters/persistence/` | SQLAlchemy implementation of candle, signal, paper-trade, user, and starred-stock repository ports |
 | `src/adapters/notifications/` | Telegram bot and notification subscribers. Format and deliver. No business rules |
 | `src/api/` | FastAPI REST endpoints and API composition |
 | `src/ui/` | Bilingual Streamlit dashboard; presentation and input only |
@@ -46,7 +48,7 @@ config/
 
 ## 1.1 Technology stack and deployment
 
-The MVP stack is Python 3.12, FastAPI for REST, pandas/pandas-ta for analytics, Plotly for charts, openpyxl for `.xlsx` files, httpx for HTTP clients/tests, PostgreSQL behind Repository ports, SQLite in-memory for isolated tests, Streamlit for the bilingual web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
+The MVP stack is Python 3.12, FastAPI for REST, PyJWT and bcrypt for bearer-token authentication, pandas/pandas-ta for analytics, Plotly for charts, openpyxl for `.xlsx` files, httpx for HTTP clients/tests, PostgreSQL behind Repository ports, SQLite in-memory for isolated tests, Streamlit for the bilingual web dashboard, python-telegram-bot for Telegram notifications, and pytest for tests.
 
 PostgreSQL is the application persistence engine and is accessed only through Repository ports. SQLite in-memory supports fast persistence tests using the same SQLAlchemy adapter. Domain and strategy code must not import either database implementation.
 
@@ -60,7 +62,7 @@ API targets: non-feed-network operations should meet a 95th-percentile response 
 
 Portfolio calculations live in `src/portfolio/manager.py` and use domain models and repository ports only. A single-stock or sector allocation above 30% of portfolio value is a concentration warning; a matching HIGH RISK geopolitical alert is surfaced without hard-vetoing the holding. The Excel adapter owns English/Arabic header mapping and `.xlsx`/`.csv` parsing/export, and persists holdings only through `IPaperTradeRepository`.
 
-The FastAPI application is the composition root. Route handlers validate and serialize data, then delegate to the strategy/pipeline, advisor, backtester, portfolio manager, Excel adapter, or repositories. `GET /scan`, `POST /advise`, and `POST /backtest` must not duplicate domain calculations. Backtest dates define an inclusive exact candle slice. CORS origins, rate limits, database URL, bot token, and dashboard URL are environment configuration; route throttling must return 429.
+The FastAPI application is the composition root. Route handlers validate and serialize data, then delegate to the strategy/pipeline, advisor, backtester, portfolio manager, Excel adapter, or repositories. `GET /scan`, `POST /advise`, and `POST /backtest` must not duplicate domain calculations. Backtest dates define an inclusive exact candle slice. User passwords are bcrypt-hashed, JWT signing uses the `JWT_SECRET_KEY` environment value, and each user has only one active session identifier. User and starred-stock persistence remains behind repository ports; account-owned paper trades are scoped by `user_id`, while `NULL` remains the legacy anonymous account. Scan, index-summary, and chart JSON responses use a bounded thread-safe 180-second TTL cache with explicit refresh bypass. CORS origins, rate limits, database URL, bot token, and dashboard URL are environment configuration; route throttling must return 429.
 
 The Streamlit UI supports `AR`/`EN` language selection and Investor/Pro Analyst modes. Investor Mode keeps the decision surface concise. Pro Analyst Mode uses Plotly candlestick and volume charts with date slicing, standard zoom ranges, and swing support/resistance annotations; every selected date range is the exact input range to the backtester. The UI calls application services/API and does not implement portfolio or market-rule calculations.
 
@@ -100,6 +102,8 @@ Callers depend on small ports, not on a single “platform” interface.
 | --- | --- |
 | `IMarketDataProvider` | Confirmed candles |
 | `INewsProvider` | Macro and geopolitical items |
+| `IUserRepository` | User lookup, registration persistence, and active-session replacement |
+| `IStarredRepository` | Per-user starred ticker persistence |
 | `ISignalStrategy` | One `evaluate` on a market context |
 | `IPipelineStage` | One `process` on a decision context |
 | `IEventSubscriber` | One `handle` for an already-built event |

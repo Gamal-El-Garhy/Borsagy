@@ -15,9 +15,11 @@ Follow Hexagonal Architecture (Ports and Adapters) as drawn in `docs/03_diagrams
 
 - Python 3.12.
 - FastAPI REST API.
+- PyJWT and bcrypt for bearer-token authentication and password hashing.
 - pandas and pandas-ta for analytics; Plotly for charts.
 - openpyxl for Excel portfolio files and httpx for API clients/tests.
 - PostgreSQL application persistence behind Repository ports; SQLite in-memory for isolated tests.
+- Next.js App Router, TypeScript, Tailwind CSS, and TradingView Lightweight Charts frontend.
 - Streamlit MVP web dashboard.
 - python-telegram-bot bot/notifications linking back to the web dashboard.
 - pytest unit/integration tests.
@@ -28,6 +30,7 @@ Source, once application code exists, lives only in these trees:
 | Path | Allowed contents |
 | --- | --- |
 | `src/domain/` | EGX rules, price-action facts, P&L, entities, value objects. Zero third-party libraries |
+| `src/auth/` | Authentication service using domain repository ports |
 | `src/portfolio/` | Pure portfolio valuation, fee-netted P&L, allocations, Shariah breakdown, concentration alerts |
 | `src/strategies/` | Sample `ISignalStrategy` classes on domain facts. No proprietary weights |
 | `src/pipeline/` | `IPipelineStage` chain: sanity veto, `MarketRulesStage`, Shariah tag, geopolitics penalty, fees |
@@ -37,6 +40,7 @@ Source, once application code exists, lives only in these trees:
 | `src/adapters/notifications/` | Telegram bot and notification subscribers |
 | `src/api/` | Thin FastAPI routes and application composition |
 | `src/ui/` | Bilingual Streamlit presentation; API client only, no business calculations |
+| `frontend/` | Next.js browser frontend; API client only, no business calculations |
 | `tests/` | `pytest` with in-memory fakes |
 
 Ports and interfaces to use, and not to bypass:
@@ -49,6 +53,8 @@ Ports and interfaces to use, and not to bypass:
 | `IPipelineStage` | Chain of Responsibility | One risk/compliance stage |
 | `EventBus` | Observer | Publish a decision, including penalty and warning when set |
 | `IEventSubscriber` | Observer | Telegram, web dashboard, paper-trading log |
+| `IUserRepository` | Repository | User lookup and active-session persistence |
+| `IStarredRepository` | Repository | Per-user starred ticker persistence |
 
 `domain/` and `pipeline/` depend on abstract ports. They must not import `yfinance`, `python-telegram-bot`, or any other external library. Those clients stay inside `adapters/`.
 
@@ -144,6 +150,7 @@ Future milestones MUST read `src/domain/ports.py` and this section before genera
 - `src/api/main.py` is the composition root. Route handlers use Pydantic schemas and delegate signal, pipeline, advisor, backtest, portfolio, and persistence behavior. `/backtest` passes the requested inclusive date slice to `IMarketDataProvider`.
 - The REST contract includes `GET /health`, `/stocks`, `/scan`, `/chart-data`, `/portfolio`, `GET /portfolio/export`, `POST /advise`, `/backtest`, `/portfolio`, `/portfolio/import`, and `PATCH /portfolio/{trade_id}/close`. CORS origins and basic rate limits are environment-configured.
 - The Streamlit UI exposes `AR`/`EN` and Investor/Pro Analyst selectors. Its Pro Analyst date slicer passes the selected start/end timestamps to `/backtest`; chart and portfolio calculations remain in API/core services.
+- The Next.js App Router frontend in `frontend/` uses `NEXT_PUBLIC_API_URL` for FastAPI requests, supports Arabic RTL and English LTR, and keeps portfolio/chart/backtest calculations in the API/core services.
 - `TelegramBotAdapter` formats bilingual `/start`, `/scan`, `/status`, and `/check` replies through the API. `WEB_DASHBOARD_URL` and `TELEGRAM_BOT_TOKEN` are environment values; never log or hardcode the token.
 - `TelegramBotAdapter.format_check(advice: Mapping[str, Any], language: str = "EN") -> str`, `format_scan(results: Sequence[Mapping[str, Any]], language: str = "EN") -> str`, and `format_daily_summary(summary: Mapping[str, Any], language: str = "EN") -> str` format API responses only; they do not recalculate decisions or portfolio metrics.
 - `Dockerfile` uses `python:3.12-slim` and runtime `requirements.txt`; Compose runs PostgreSQL, API, and dashboard, with Telegram isolated behind its optional profile.
@@ -185,3 +192,6 @@ After every completed task, update the Development History table at the bottom o
 | 17 | 2026-12-05 | Implemented Milestone 4 full EGX index catalogs and filtering, official EGX constituent fallback adapter, concurrent BatchScanner fault isolation, and the Telda-inspired bilingual RTL/mobile Streamlit overhaul with single-stock caching and 3-tab Investor Mode. Added index/parser/scanner tests and an EGX stress benchmark. Ruff, Mypy, and the complete pytest suite pass with zero regressions (54 tests). |
 | 18 | 2026-12-05 | Completed dashboard and index edge cases: switched both modes to lazy segmented navigation, deferred export generation, added bilingual freshness and price-aware Market Pulse cards, dynamic TTL-cached EGX constituents with local catalog fallback and bilingual company names, per-position portfolio closing, and print reports. Kept scanner workers away from repository/session state and added focused regressions. Ruff and Mypy passed; pytest: 57 passed (one upstream Starlette/httpx deprecation warning). |
 | 19 | 2026-12-05 | Hardened API rate limiting, CORS, error responses, and portfolio import/export; indexed candle timestamps and verified rollback-safe, short-lived repository sessions; updated daily-equity Sharpe, advisor support filtering, scanner timeouts, filtered macro topics, and nearest chart levels. Switched Docker to a non-root API image and required an explicit PostgreSQL password. Added regressions. Ruff and Mypy passed; pytest: 68 passed (one upstream Starlette/httpx deprecation warning). Compose config validated. |
+| 20 | 2026-12-05 | Added a bilingual, RTL-aware Next.js App Router frontend with a responsive Investor/Pro Analyst dashboard, FastAPI-backed advisor and portfolio flows, and TradingView Lightweight Charts with nearest support/resistance levels. Added the frontend API origins to CORS and documented the frontend stack. Frontend ESLint and production build passed; backend pytest passed (68 tests, one upstream Starlette/httpx deprecation warning). |
+| 21 | 2026-12-05 | Added bcrypt/JWT auth with database-checked single-active-session tokens, user-scoped portfolios, starred-stock repositories and endpoints, official EGX70 EWI lookup (`type=4`), a fail-closed EGX investor-flows adapter, four-index breadth, chart RSI/EGX30-relative series, and a bounded 180-second API response cache with refresh bypass. Added legacy database migration and milestone tests. Ruff and Mypy passed; pytest: 74 passed (one upstream Starlette/httpx deprecation warning). |
+| 22 | 2026-12-05 | Hardened all portfolio endpoints with mandatory authentication and per-user position scoping; verified public-only TTL caching, corrected the official EGX70 constituent URL, and allowed valid partial investor-flow summaries. Added regressions for unauthenticated access, cross-user close attempts, partial flow parsing, and EGX70 deduplication. Ruff and Mypy passed; pytest: 77 passed (one upstream Starlette/httpx deprecation warning). |

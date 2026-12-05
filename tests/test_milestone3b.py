@@ -106,10 +106,30 @@ def build_test_services() -> tuple[ApiServices, StaticMarketDataProvider]:
     return services, provider
 
 
-def test_fastapi_endpoints_and_exact_backtest_slice():
+def authenticate_test_client(client: TestClient, email: str) -> dict[str, str]:
+    registered = client.post(
+        "/auth/register",
+        json={
+            "email": email,
+            "password": "secure-test-password",
+            "full_name": "Test Investor",
+        },
+    )
+    assert registered.status_code == 201
+    login = client.post(
+        "/auth/login",
+        json={"email": email, "password": "secure-test-password"},
+    )
+    assert login.status_code == 200
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+
+def test_fastapi_endpoints_and_exact_backtest_slice(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-at-least-32-bytes")
     services, provider = build_test_services()
     client = TestClient(create_app(services))
     try:
+        auth_headers = authenticate_test_client(client, "portfolio@example.com")
         assert client.get("/health").json() == {"status": "ok"}
         stocks = client.get("/stocks").json()
         assert len(stocks) == 8
@@ -144,16 +164,18 @@ def test_fastapi_endpoints_and_exact_backtest_slice():
 
         added = client.post(
             "/portfolio",
+            headers=auth_headers,
             json={"ticker": "TMGH.CA", "quantity": 2, "entry_price": 100},
         )
         assert added.status_code == 201
         trade_id = added.json()["id"]
-        summary = client.get("/portfolio")
+        summary = client.get("/portfolio", headers=auth_headers)
         assert summary.status_code == 200
         assert summary.json()["total_market_value"] > 0
 
         closed = client.patch(
             f"/portfolio/{trade_id}/close",
+            headers=auth_headers,
             json={"exit_price": 110},
         )
         assert closed.status_code == 200
@@ -161,6 +183,7 @@ def test_fastapi_endpoints_and_exact_backtest_slice():
 
         imported = client.post(
             "/portfolio/import",
+            headers=auth_headers,
             files={
                 "file": (
                     "holdings.csv",
@@ -171,7 +194,7 @@ def test_fastapi_endpoints_and_exact_backtest_slice():
         )
         assert imported.status_code == 200
         assert imported.json()[0]["ticker"] == "ETEL.CA"
-        exported = client.get("/portfolio/export?format=csv")
+        exported = client.get("/portfolio/export?format=csv", headers=auth_headers)
         assert exported.status_code == 200
         assert b"ticker,quantity,entry_price" in exported.content
     finally:
@@ -235,12 +258,15 @@ def test_excel_and_csv_exports_escape_formula_prefixes(prefix):
         repository.close()
 
 
-def test_portfolio_import_enforces_upload_and_row_limits():
+def test_portfolio_import_enforces_upload_and_row_limits(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-at-least-32-bytes")
     services, _ = build_test_services()
     client = TestClient(create_app(services))
     try:
+        auth_headers = authenticate_test_client(client, "limits@example.com")
         oversized = client.post(
             "/portfolio/import",
+            headers=auth_headers,
             files={
                 "file": (
                     "large.csv",
@@ -257,6 +283,7 @@ def test_portfolio_import_enforces_upload_and_row_limits():
         )
         row_limit = client.post(
             "/portfolio/import",
+            headers=auth_headers,
             files={
                 "file": ("holdings.csv", too_many_rows, "text/csv"),
             },
@@ -326,24 +353,24 @@ def test_unexpected_api_errors_are_logged_and_return_generic_message(caplog):
         services.repository.close()  # type: ignore[attr-defined]
 
 
-def test_cors_does_not_allow_authorization_without_credentials():
+def test_cors_allows_bearer_auth_for_frontend_origins():
     services, _ = build_test_services()
     client = TestClient(create_app(services))
     try:
         response = client.options(
-            "/health",
+            "/auth/me",
             headers={
-                "Origin": "http://localhost:8501",
-                "Access-Control-Request-Method": "POST",
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "GET",
                 "Access-Control-Request-Headers": "authorization",
             },
         )
 
-        assert "authorization" not in response.headers.get(
+        assert "authorization" in response.headers.get(
             "access-control-allow-headers",
             "",
         ).lower()
-        assert "access-control-allow-credentials" not in response.headers
+        assert response.headers["access-control-allow-credentials"] == "true"
     finally:
         services.repository.close()  # type: ignore[attr-defined]
 

@@ -30,6 +30,7 @@ def test_full_index_catalog_and_filters():
 
 
 def test_api_index_and_shariah_filters(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-at-least-32-bytes")
     app = create_app()
     services = app.state.services
     requested_indices: list[str] = []
@@ -59,8 +60,25 @@ def test_api_index_and_shariah_filters(monkeypatch):
     assert any(row["ticker"] == "DYN70.CA" for row in egx70.json())
     assert any(row["ticker"] == "DYN100.CA" for row in egx100.json())
     assert requested_indices == ["EGX30", "EGX33", "EGX70", "EGX100"]
+    assert client.post(
+        "/auth/register",
+        json={
+            "email": "index-test@example.com",
+            "password": "secure-password-1",
+            "full_name": "Index Test",
+        },
+    ).status_code == 201
+    login = client.post(
+        "/auth/login",
+        json={
+            "email": "index-test@example.com",
+            "password": "secure-password-1",
+        },
+    )
+    assert login.status_code == 200
     added = client.post(
         "/portfolio",
+        headers={"Authorization": f"Bearer {login.json()['access_token']}"},
         json={"ticker": "DYNX.CA", "quantity": 1, "entry_price": 5},
     )
     assert added.status_code == 201

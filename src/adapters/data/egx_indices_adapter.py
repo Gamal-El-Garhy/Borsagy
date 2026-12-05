@@ -42,7 +42,7 @@ class EGXIndicesAdapter:
     OFFICIAL_URLS = {
         "EGX30": "https://www.egx.com.eg/English/Lists.aspx?type=1",
         "EGX33": "https://www.egx.com.eg/English/Lists.aspx?type=22",
-        "EGX70": "https://www.egx.com.eg/English/Lists.aspx?type=2",
+        "EGX70": "https://www.egx.com.eg/en/currentindexconstituntes.aspx?type=16&nav=16",
         "EGX100": "https://www.egx.com.eg/English/Lists.aspx?type=5",
     }
     _NON_TICKER_CELLS = {

@@ -161,6 +161,7 @@ EGX100_TICKERS: tuple[str, ...] = (
     "RACC.CA", "SAUD.CA",
 )
 
+# The local fallback is limited to catalog tickers; the live EGX roster may be larger.
 EGX70_TICKERS: tuple[str, ...] = tuple(
     ticker for ticker in EGX100_TICKERS if ticker not in EGX30_TICKERS
 ) + EGX30_TICKERS

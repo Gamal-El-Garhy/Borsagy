@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --canvas: #0b0d12;
+  --surface: #141821;
+  --surface-raised: #191f2a;
+  --border: #232836;
+  --text-primary: #f8fafc;
+  --text-secondary: #a7b0c0;
+  --emerald: #10b981;
+  --coral: #f43f5e;
+  --blue: #3b82f6;
+}
+
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--text-primary);
+  --font-sans: var(--font-jakarta);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+body {
+  background:
+    radial-gradient(ellipse at 15% -20%, rgb(59 130 246 / 10%), transparent 42%),
+    var(--canvas);
+  color: var(--text-primary);
+  font-family: var(--font-jakarta), sans-serif;
+}
+
+html[lang="ar"] body {
+  font-family: var(--font-cairo), sans-serif;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 3px;
+}
+
+::selection {
+  background: rgb(59 130 246 / 35%);
+  color: var(--text-primary);
+}
+
+.surface-card {
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+
+.field-control {
+  min-height: 2.85rem;
+  width: 100%;
+  border: 1px solid #303747;
+  border-radius: 0.75rem;
+  background: #10141c;
+  padding: 0.65rem 0.8rem;
+  color: var(--text-primary);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.field-control:hover {
+  border-color: #465166;
+}
+
+.field-control::placeholder {
+  color: #a7b0c0;
+}
+
+.subtle-scrollbar {
+  scrollbar-color: #3b4352 transparent;
+  scrollbar-width: thin;
+}
+
+@media print {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    background: #fff !important;
+    color: #111827 !important;
+    font-family: Arial, sans-serif !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-surface,
+  .surface-card {
+    border-color: #d1d5db !important;
+    background: #fff !important;
+    color: #111827 !important;
+    box-shadow: none !important;
+  }
+
+  .print-surface * {
+    color: #111827 !important;
+  }
+
+  .print-muted {
+    color: #374151 !important;
+  }
+}

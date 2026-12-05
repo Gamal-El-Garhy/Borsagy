@@ -63,6 +63,8 @@ def test_sqlalchemy_repository_schema_seeding_upsert_and_foreign_keys():
             "candles",
             "signal_logs",
             "paper_trades",
+            "users",
+            "starred_stocks",
         }
         with repository.session_factory() as session:
             assert session.scalar(select(func.count()).select_from(StockRow)) == 8
