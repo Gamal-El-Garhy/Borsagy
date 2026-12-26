@@ -230,7 +230,7 @@ export default function PortfolioPage() {
                         </p>
                       </div>
                       <div className="col-span-2 sm:col-span-1">
-                        <p className="text-xs text-[var(--text-muted)]">{t.dailyChange}</p>
+                        <p className="text-xs text-[var(--text-muted)]">{t.netPnlPct}</p>
                         <p className={`mt-1 text-sm font-bold ${isPositive ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>
                           {formatPercent(holding.net_pnl_pct, language)}
                         </p>

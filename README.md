@@ -6,7 +6,29 @@ Borsagy analyzes price action, applies EGX market rules, tags Shariah status, sc
 
 > Not financial advice. Data comes from free third-party feeds and may be delayed or incomplete.
 
-<!-- TODO: add screenshots (watchlist, advisor, backtest) and a live demo link here -->
+## Screenshots
+
+Taken on a local run with made-up sample prices, not real market data.
+
+**Position advisor**
+
+![Position advisor](docs/screenshots/advisor.png)
+
+**Portfolio**
+
+![Portfolio](docs/screenshots/portfolio.png)
+
+**Backtester**
+
+![Backtester](docs/screenshots/backtest.png)
+
+**Charts and indices**
+
+![Charts and indices](docs/screenshots/charts.png)
+
+**Watchlist**
+
+![Watchlist](docs/screenshots/watchlist.png)
 
 ## Features
 
